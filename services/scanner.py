@@ -76,16 +76,18 @@ _PROVIDER_MAP: dict[
     "google_jobs": google_jobs.fetch_jobs,
 }
 
-_MAX_CONCURRENT_SCANS = 12
-_PROVIDER_CALL_TIMEOUT = 50.0
+_MAX_CONCURRENT_SCANS = 20
+_PROVIDER_CALL_TIMEOUT = 35.0
 
 
 def get_abstracted_scan_sources(include_rss: bool = True) -> list[ProviderConfig]:
     """Build the full deduplicated list of abstracted portal and feed sources.
 
-    Hides individual company tokens and platform selection behind one backend registry.
+    Interleaves portals round-robin across platforms so fast ATS providers
+    (Lever, SmartRecruiters, Workable, Gem, RSS) execute immediately rather
+    than waiting behind larger Greenhouse/Ashby batches.
     """
-    sources: list[ProviderConfig] = []
+    by_platform: dict[str, list[ProviderConfig]] = {}
     seen: set[tuple[str, str]] = set()
 
     for portal in get_abstracted_portal_entries():
@@ -96,16 +98,29 @@ def get_abstracted_scan_sources(include_rss: bool = True) -> list[ProviderConfig
         key = (prov, ident.lower())
         if key not in seen:
             seen.add(key)
-            sources.append(ProviderConfig(provider=prov, identifier=ident))
+            by_platform.setdefault(prov, []).append(ProviderConfig(provider=prov, identifier=ident))
 
     if include_rss:
         for feed_url in DEFAULT_RSS_FEEDS:
             key = ("rss", feed_url.lower())
             if key not in seen:
                 seen.add(key)
-                sources.append(ProviderConfig(provider="rss", identifier=feed_url))
+                by_platform.setdefault("rss", []).append(ProviderConfig(provider="rss", identifier=feed_url))
 
-    return sources
+    # Interleave across platforms so every platform starts concurrently in batch 1
+    preferred_order = ["smartrecruiters", "workable", "lever", "gem", "rss", "ashby", "greenhouse"]
+    ordered_keys = [k for k in preferred_order if k in by_platform] + [
+        k for k in by_platform if k not in preferred_order
+    ]
+
+    interleaved: list[ProviderConfig] = []
+    while any(by_platform.get(k) for k in ordered_keys):
+        for k in ordered_keys:
+            bucket = by_platform.get(k)
+            if bucket:
+                interleaved.append(bucket.pop(0))
+
+    return interleaved
 
 
 def get_default_scan_config(include_rss: bool = True) -> ScanConfig:
@@ -187,9 +202,27 @@ async def scan_all_providers(
         return [], []
 
     semaphore = asyncio.Semaphore(_MAX_CONCURRENT_SCANS)
-    limits = httpx.Limits(max_connections=25, max_keepalive_connections=15)
-    timeout = httpx.Timeout(45.0, connect=10.0)
-    async with httpx.AsyncClient(timeout=timeout, limits=limits) as shared_client:
+    limits = httpx.Limits(max_connections=35, max_keepalive_connections=20)
+    timeout = httpx.Timeout(25.0, connect=10.0)
+    try:
+        transport = httpx.AsyncHTTPTransport(
+            local_address="0.0.0.0",
+            limits=limits,
+            retries=1,
+        )
+        client_ctx = httpx.AsyncClient(
+            transport=transport,
+            timeout=timeout,
+            trust_env=False,
+        )
+    except Exception:
+        client_ctx = httpx.AsyncClient(
+            timeout=timeout,
+            limits=limits,
+            trust_env=False,
+        )
+
+    async with client_ctx as shared_client:
         tasks = [
             _run_provider(
                 src.provider,

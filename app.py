@@ -40,6 +40,7 @@ from services.filtering import (
     EligibilityStatus,
     FilterCriteria,
     FilteredJob,
+    balance_jobs_by_company,
     filter_jobs,
 )
 from services.matching import AIEligibility, MatchResult, rank_jobs
@@ -255,27 +256,6 @@ def create_manual_profile(
             experience_level=experience_level,
         ),
     )
-
-
-def balance_jobs_by_company(jobs: list[FilteredJob], max_total: int) -> list[FilteredJob]:
-    """Evenly distribute shortlist across companies so one company does not monopolize all slots."""
-    if not jobs or max_total <= 0:
-        return []
-
-    by_comp: dict[str, list[FilteredJob]] = {}
-    for j in jobs:
-        comp = (j.company or "unknown").strip().lower()
-        by_comp.setdefault(comp, []).append(j)
-
-    balanced: list[FilteredJob] = []
-    # Round-robin selection across unique companies
-    while len(balanced) < max_total and any(by_comp.values()):
-        for comp in list(by_comp.keys()):
-            if by_comp[comp] and len(balanced) < max_total:
-                balanced.append(by_comp[comp].pop(0))
-            if not by_comp[comp]:
-                del by_comp[comp]
-    return balanced
 
 
 # ── Pipeline Orchestrator ───────────────────────────────────────────
@@ -510,10 +490,10 @@ with tab_criteria:
         with col_y2:
             max_eval_input = st.number_input(
                 "Max Jobs to Score (AI)",
-                min_value=3,
-                max_value=30,
-                value=10,
-                help="Limits concurrent LLM matching requests to keep execution fast.",
+                min_value=5,
+                max_value=50,
+                value=21,
+                help="Limits concurrent LLM matching requests while sampling across all platforms.",
             )
 
         excluded_keywords_input = st.text_input(

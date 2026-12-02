@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _BASE_URL = "https://api.smartrecruiters.com/v1/companies"
 _TIMEOUT = 15.0
 _PAGE_SIZE = 100
-_MAX_PAGES = 5
+_MAX_PAGES = 2
 
 
 def _format_location(loc: dict) -> str:
