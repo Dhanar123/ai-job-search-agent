@@ -52,16 +52,37 @@ async def fetch_jobs(
 
     company_name = resolve_company_display_name("greenhouse", token)
     url = f"{_BASE_URL}/{token}/jobs"
-    params = {"content": "true"}
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
 
+    async def _get_board(http_client: httpx.AsyncClient) -> httpx.Response:
+        try:
+            r = await http_client.get(
+                url,
+                params={"content": "true"},
+                headers=headers,
+                timeout=18.0,
+            )
+            r.raise_for_status()
+            return r
+        except httpx.TimeoutException:
+            logger.info(
+                "Greenhouse [%s]: content=true timed out; retrying lightweight listing (content=false).",
+                token,
+            )
+            r = await http_client.get(
+                url,
+                params={"content": "false"},
+                headers=headers,
+                timeout=12.0,
+            )
+            r.raise_for_status()
+            return r
+
     if client is not None:
-        resp = await client.get(url, params=params, headers=headers)
-        resp.raise_for_status()
+        resp = await _get_board(client)
     else:
         async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as owned_client:
-            resp = await owned_client.get(url, params=params)
-            resp.raise_for_status()
+            resp = await _get_board(owned_client)
 
     try:
         data = resp.json()

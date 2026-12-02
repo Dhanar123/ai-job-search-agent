@@ -244,6 +244,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Invision AI",
+      "ats": "workable",
+      "board": "invisionai",
+      "region": "",
+      "careers_url": "https://apply.workable.com/invisionai",
+      "pack": "AI Labs & Voice AI",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Isomorphic Labs",
       "ats": "greenhouse",
       "board": "isomorphiclabs",
@@ -478,6 +487,15 @@
       "source": "built-in"
     },
     {
+      "name": "Coda",
+      "ats": "lever",
+      "board": "Coda",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/Coda",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Databricks",
       "ats": "greenhouse",
       "board": "databricks",
@@ -521,6 +539,15 @@
       "careers_url": "https://job-boards.greenhouse.io/figma",
       "pack": "Cloud, DevTools & Infra",
       "source": "built-in"
+    },
+    {
+      "name": "Fly.io",
+      "ats": "lever",
+      "board": "fly",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/fly",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
     },
     {
       "name": "Gem",
@@ -584,6 +611,15 @@
       "careers_url": "https://jobs.ashbyhq.com/n8n",
       "pack": "Cloud, DevTools & Infra",
       "source": "career-ops"
+    },
+    {
+      "name": "Neon",
+      "ats": "lever",
+      "board": "neon",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/neon",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
     },
     {
       "name": "Notion",
@@ -748,11 +784,29 @@
       "source": "built-in"
     },
     {
+      "name": "Canva",
+      "ats": "smartrecruiters",
+      "board": "canva",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/canva",
+      "pack": "Consumer & Product Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Cars24",
       "ats": "smartrecruiters",
       "board": "cars24",
       "region": "",
       "careers_url": "https://careers.smartrecruiters.com/cars24",
+      "pack": "Consumer & Product Tech",
+      "source": "career-ops-directory"
+    },
+    {
+      "name": "Grab",
+      "ats": "smartrecruiters",
+      "board": "Grab",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/Grab",
       "pack": "Consumer & Product Tech",
       "source": "career-ops-directory"
     },
@@ -764,6 +818,33 @@
       "careers_url": "https://job-boards.greenhouse.io/instacart",
       "pack": "Consumer & Product Tech",
       "source": "built-in"
+    },
+    {
+      "name": "ixigo",
+      "ats": "smartrecruiters",
+      "board": "ixigo",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/ixigo",
+      "pack": "Consumer & Product Tech",
+      "source": "career-ops-directory"
+    },
+    {
+      "name": "Meesho",
+      "ats": "lever",
+      "board": "meesho",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/meesho",
+      "pack": "Consumer & Product Tech",
+      "source": "career-ops-directory"
+    },
+    {
+      "name": "OLX",
+      "ats": "lever",
+      "board": "olx",
+      "region": "eu",
+      "careers_url": "https://jobs.eu.lever.co/olx",
+      "pack": "Consumer & Product Tech",
+      "source": "career-ops-directory"
     },
     {
       "name": "Pinterest",
@@ -946,6 +1027,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Bosch",
+      "ats": "smartrecruiters",
+      "board": "BoschGroup",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/BoschGroup",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Careem",
       "ats": "greenhouse",
       "board": "careem",
@@ -964,6 +1054,24 @@
       "source": "career-ops"
     },
     {
+      "name": "Coupa Software",
+      "ats": "lever",
+      "board": "coupa",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/coupa",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
+      "name": "Devoteam",
+      "ats": "smartrecruiters",
+      "board": "Devoteam",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/Devoteam",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Doist",
       "ats": "ashby",
       "board": "todoist-inc",
@@ -971,6 +1079,24 @@
       "careers_url": "https://jobs.ashbyhq.com/todoist-inc",
       "pack": "Enterprise & Global Tech",
       "source": "career-ops"
+    },
+    {
+      "name": "Endava",
+      "ats": "smartrecruiters",
+      "board": "endava",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/endava",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
+      "name": "Eurofins",
+      "ats": "smartrecruiters",
+      "board": "Eurofins",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/Eurofins",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
     },
     {
       "name": "Forto",
@@ -1027,6 +1153,15 @@
       "source": "career-ops-directory"
     },
     {
+      "name": "Infosys Consulting Europe",
+      "ats": "workable",
+      "board": "infosys-consulting-europe",
+      "region": "",
+      "careers_url": "https://apply.workable.com/infosys-consulting-europe",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "InMobi",
       "ats": "greenhouse",
       "board": "inmobi",
@@ -1034,6 +1169,15 @@
       "careers_url": "https://job-boards.greenhouse.io/inmobi",
       "pack": "Enterprise & Global Tech",
       "source": "built-in"
+    },
+    {
+      "name": "Innovaccer Analytics",
+      "ats": "workable",
+      "board": "innovaccer-analytics",
+      "region": "",
+      "careers_url": "https://apply.workable.com/innovaccer-analytics",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
     },
     {
       "name": "Jumia",
@@ -1081,6 +1225,15 @@
       "source": "career-ops-directory"
     },
     {
+      "name": "NielsenIQ",
+      "ats": "smartrecruiters",
+      "board": "NielsenIQ",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/NielsenIQ",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Palantir",
       "ats": "lever",
       "board": "palantir",
@@ -1108,6 +1261,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Porter",
+      "ats": "lever",
+      "board": "porter",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/porter",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Samsara",
       "ats": "greenhouse",
       "board": "samsara",
@@ -1133,6 +1295,15 @@
       "careers_url": "https://apply.workable.com/semios/",
       "pack": "Enterprise & Global Tech",
       "source": "career-ops"
+    },
+    {
+      "name": "ServiceNow",
+      "ats": "smartrecruiters",
+      "board": "ServiceNow",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/ServiceNow",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
     },
     {
       "name": "Speechmatics",
@@ -1243,6 +1414,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Experian",
+      "ats": "smartrecruiters",
+      "board": "experian",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/experian",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Groww",
       "ats": "greenhouse",
       "board": "groww",
@@ -1288,6 +1468,24 @@
       "source": "career-ops"
     },
     {
+      "name": "Paytm",
+      "ats": "lever",
+      "board": "paytm",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/paytm",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
+    },
+    {
+      "name": "PayU GPO",
+      "ats": "lever",
+      "board": "payugpo",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/payugpo",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Pigment",
       "ats": "lever",
       "board": "pigment",
@@ -1324,6 +1522,15 @@
       "source": "built-in"
     },
     {
+      "name": "SAP Fioneer",
+      "ats": "workable",
+      "board": "fioneer",
+      "region": "",
+      "careers_url": "https://apply.workable.com/fioneer",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Simetrik",
       "ats": "ashby",
       "board": "simetrik",
@@ -1331,6 +1538,15 @@
       "careers_url": "https://jobs.ashbyhq.com/simetrik",
       "pack": "Fintech & Payments",
       "source": "career-ops"
+    },
+    {
+      "name": "Starling Bank",
+      "ats": "workable",
+      "board": "starling-bank",
+      "region": "",
+      "careers_url": "https://apply.workable.com/starling-bank",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
     },
     {
       "name": "Stripe",
@@ -1358,6 +1574,15 @@
       "careers_url": "https://job-boards.greenhouse.io/traderepublicbank",
       "pack": "Fintech & Payments",
       "source": "career-ops"
+    },
+    {
+      "name": "Wealthfront",
+      "ats": "lever",
+      "board": "wealthfront",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/wealthfront",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
     },
     {
       "name": "Yuno",

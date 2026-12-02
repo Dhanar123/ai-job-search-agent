@@ -7,6 +7,7 @@ import pytest
 
 from providers import gem, greenhouse, lever, smartrecruiters, workable
 from providers.base import strip_html
+from services.filtering import FilteredJob, balance_jobs_by_company
 from services.portal_catalog import (
     get_abstracted_portal_entries,
     get_pack_names,
@@ -280,9 +281,29 @@ def test_abstracted_sources_and_strip_html():
     assert len(cfg.sources) == len(sources)
     providers_present = {s.provider for s in sources}
     assert {"greenhouse", "ashby", "lever", "smartrecruiters", "workable", "gem", "rss"}.issubset(providers_present)
+    # Interleaving guarantees all 7 platforms appear in the first 7 sources
+    assert {s.provider for s in sources[:7]} == {"greenhouse", "ashby", "lever", "smartrecruiters", "workable", "gem", "rss"}
 
     cleaned = strip_html("&lt;p&gt;Hello &amp; <b>World</b>&lt;/p&gt;<script>bad()</script><ul><li>Python</li></ul>")
     assert "Hello & World" in cleaned
     assert "Python" in cleaned
     assert "bad()" not in cleaned
+
+
+def test_balance_jobs_by_platform_and_company():
+    # Even if Greenhouse and Ashby dominate raw volume first, every platform must be represented
+    jobs = (
+        [FilteredJob(title=f"GH Eng {i}", company=f"GHCorp{i}", url=f"https://gh.io/{i}", source="greenhouse") for i in range(25)]
+        + [FilteredJob(title=f"Ashby Eng {i}", company=f"AshbyCorp{i}", url=f"https://ash.io/{i}", source="ashby") for i in range(25)]
+        + [FilteredJob(title="Lever Eng", company="CRED", url="https://jobs.lever.co/cred/1", source="lever")]
+        + [FilteredJob(title="SR Eng", company="Freshworks", url="https://jobs.smartrecruiters.com/Freshworks/1", source="smartrecruiters")]
+        + [FilteredJob(title="Workable Eng", company="Hugging Face", url="https://apply.workable.com/j/1", source="workable")]
+        + [FilteredJob(title="Gem Eng", company="Retool", url="https://jobs.gem.com/retool/1", source="gem")]
+        + [FilteredJob(title="RSS Eng", company="Sezzle", url="https://weworkremotely.com/remote-jobs/1", source="rss")]
+    )
+    shortlist = balance_jobs_by_company(jobs, 10)
+    assert len(shortlist) == 10
+    sources_present = {j.source for j in shortlist}
+    assert sources_present == {"greenhouse", "ashby", "lever", "smartrecruiters", "workable", "gem", "rss"}
+
 

@@ -920,5 +920,46 @@ def filter_jobs_with_report(
     return eligible, rejected
 
 
+def balance_jobs_by_company(jobs: list[FilteredJob], max_total: int) -> list[FilteredJob]:
+    """Distribute shortlisted jobs evenly across BOTH platforms (sources) and companies.
+
+    Performs a 2-level round-robin so Greenhouse/Ashby volume does not starve
+    other platforms (Lever, SmartRecruiters, Workable, Gem, RSS), while also
+    preventing any single company from taking multiple slots prematurely.
+    """
+    if not jobs or max_total <= 0:
+        return []
+
+    by_platform_comp: dict[str, dict[str, list[FilteredJob]]] = {}
+    for job in jobs:
+        src = (job.source or "unknown").strip().lower()
+        comp = (job.company or "unknown").strip().lower()
+        by_platform_comp.setdefault(src, {}).setdefault(comp, []).append(job)
+
+    # Flatten each platform's jobs into a company-round-robin queue
+    platform_queues: dict[str, list[FilteredJob]] = {}
+    for src, comp_map in by_platform_comp.items():
+        q: list[FilteredJob] = []
+        while any(comp_map.values()):
+            for comp in list(comp_map.keys()):
+                if comp_map[comp]:
+                    q.append(comp_map[comp].pop(0))
+                if not comp_map[comp]:
+                    del comp_map[comp]
+        if q:
+            platform_queues[src] = q
+
+    # Round-robin across all active platforms
+    balanced: list[FilteredJob] = []
+    while len(balanced) < max_total and any(platform_queues.values()):
+        for src in list(platform_queues.keys()):
+            if platform_queues[src] and len(balanced) < max_total:
+                balanced.append(platform_queues[src].pop(0))
+            if not platform_queues[src]:
+                del platform_queues[src]
+
+    return balanced
+
+
 # Alias for convenience
 filter_jobs = apply_filters
