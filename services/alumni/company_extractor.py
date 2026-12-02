@@ -36,6 +36,8 @@ _JOB_BOARDS_AND_PORTALS = {
     "greenhouse",
     "lever",
     "ashby",
+    "smartrecruiters",
+    "workable",
     "ziprecruiter",
     "simplyhired",
     "dice",

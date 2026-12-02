@@ -219,10 +219,16 @@ async def _fetch_lever_detail(
     company: str,
     posting_id: str,
     client: httpx.AsyncClient,
+    is_eu: bool = False,
 ) -> tuple[str, str | None]:
     """Fetch description from Lever public detail API."""
-    url = f"https://api.lever.co/v0/postings/{company}/{posting_id}"
+    host = "api.eu.lever.co" if is_eu else "api.lever.co"
+    url = f"https://{host}/v0/postings/{company}/{posting_id}"
     resp = await client.get(url)
+    if resp.status_code == 404 and not is_eu:
+        eu_resp = await client.get(f"https://api.eu.lever.co/v0/postings/{company}/{posting_id}")
+        if eu_resp.status_code == 200:
+            resp = eu_resp
     resp.raise_for_status()
 
     data = resp.json()
@@ -242,6 +248,30 @@ async def _fetch_lever_detail(
 
     description = "\n\n".join(desc_parts).strip()
     apply_url = data.get("applyUrl") or data.get("hostedUrl")
+    return description, apply_url
+
+
+async def _fetch_smartrecruiters_detail(
+    company: str,
+    posting_id: str,
+    client: httpx.AsyncClient,
+) -> tuple[str, str | None]:
+    """Fetch full job description from SmartRecruiters public detail API."""
+    url = f"https://api.smartrecruiters.com/v1/companies/{company}/postings/{posting_id}"
+    resp = await client.get(url)
+    resp.raise_for_status()
+
+    data = resp.json()
+    sections = (data.get("jobAd") or {}).get("sections") or {}
+    parts: list[str] = []
+    for key in ("companyDescription", "jobDescription", "qualifications", "additionalInformation"):
+        sec = sections.get(key) or {}
+        text = sec.get("text", "") if isinstance(sec, dict) else ""
+        if text and text.strip():
+            parts.append(clean_html_text(text))
+
+    description = "\n\n".join(p for p in parts if p).strip()
+    apply_url = data.get("applyUrl") or data.get("postingUrl")
     return description, apply_url
 
 
@@ -296,7 +326,7 @@ async def _fetch_detail_from_url(
         posting_id = lever_match.group(1)
         if company and posting_id:
             try:
-                desc, apply = await _fetch_lever_detail(company, posting_id, client)
+                desc, apply = await _fetch_lever_detail(company, posting_id, client, is_eu=".eu." in netloc)
                 if desc:
                     status = DescriptionStatus.COMPLETE if len(desc) >= _COMPLETE_MIN_CHARS else DescriptionStatus.PARTIAL
                     res = (desc, status, apply, "lever_api")
@@ -305,7 +335,24 @@ async def _fetch_detail_from_url(
             except Exception as exc:
                 logger.debug("Lever detail API failed for %s: %s", clean_url, exc)
 
-    # 3. Generic Public Web Page Fetch
+    # 3. SmartRecruiters Detail API
+    if "smartrecruiters.com" in netloc:
+        path_parts = [p for p in path.strip("/").split("/") if p]
+        if len(path_parts) >= 2:
+            company = path_parts[0]
+            posting_id = path_parts[1].split("-")[0] if "-" in path_parts[1] and path_parts[1].split("-")[0].isdigit() else path_parts[1]
+            if company and posting_id:
+                try:
+                    desc, apply = await _fetch_smartrecruiters_detail(company, posting_id, client)
+                    if desc:
+                        status = DescriptionStatus.COMPLETE if len(desc) >= _COMPLETE_MIN_CHARS else DescriptionStatus.PARTIAL
+                        res = (desc, status, apply, "smartrecruiters_api")
+                        _URL_CACHE[clean_url] = res
+                        return res
+                except Exception as exc:
+                    logger.debug("SmartRecruiters detail API failed for %s: %s", clean_url, exc)
+
+    # 4. Generic Public Web Page Fetch
     try:
         resp = await client.get(clean_url, follow_redirects=True)
         if resp.status_code >= 400:

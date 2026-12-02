@@ -13,11 +13,12 @@ import httpx
 from bs4 import BeautifulSoup
 
 from providers.base import JobPosting, ProviderError
+from services.portal_catalog import parse_portal_input, resolve_company_display_name
 
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://boards-api.greenhouse.io/v1/boards"
-_TIMEOUT = 15.0
+_TIMEOUT = 25.0
 
 
 def _strip_html(html: str) -> str:
@@ -45,10 +46,11 @@ async def fetch_jobs(board_token: str) -> list[JobPosting]:
         httpx.TimeoutException: On connection or read timeouts.
         ProviderError: On malformed or unreadable responses.
     """
-    token = board_token.strip()
+    _, token, _ = parse_portal_input(board_token, "greenhouse")
     if not token:
         return []
 
+    company_name = resolve_company_display_name("greenhouse", token)
     url = f"{_BASE_URL}/{token}/jobs"
     params = {"content": "true"}
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
@@ -76,7 +78,7 @@ async def fetch_jobs(board_token: str) -> list[JobPosting]:
         results.append(
             JobPosting(
                 title=str(job.get("title", "")).strip(),
-                company=token,
+                company=company_name,
                 location=location_name.strip(),
                 url=canonical_url.strip(),
                 apply_url=apply_url.strip(),

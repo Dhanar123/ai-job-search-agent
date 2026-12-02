@@ -232,6 +232,21 @@ def get_provider_identifier(job: JobPosting | dict[str, Any]) -> str:
     if ashby_match:
         return f"ashby:{ashby_match.group(1).lower()}:{ashby_match.group(2).lower()}"
 
+    # SmartRecruiters company & posting ID
+    sr_match = re.search(r"smartrecruiters\.com/(?:v1/companies/)?([^/?#]+)/(?:postings/)?([^/?#]+)", url, re.IGNORECASE)
+    if sr_match:
+        return f"smartrecruiters:{sr_match.group(1).lower()}:{sr_match.group(2).lower()}"
+
+    # Workable shortcode
+    wk_match = re.search(r"apply\.workable\.com/j/([^/?#]+)", url, re.IGNORECASE)
+    if wk_match:
+        return f"workable:{wk_match.group(1).lower()}"
+
+    # Gem board & extId
+    gem_match = re.search(r"jobs\.gem\.com/([^/?#]+)/([^/?#]+)", url, re.IGNORECASE)
+    if gem_match:
+        return f"gem:{gem_match.group(1).lower()}:{gem_match.group(2).lower()}"
+
     # Fallback: normalized URL
     norm = normalize_url(url)
     return f"{source}:{norm}" if source else norm
@@ -268,9 +283,11 @@ async def verify_lever_status(
     company: str,
     posting_id: str,
     client: httpx.AsyncClient,
+    is_eu: bool = False,
 ) -> tuple[ListingStatus, str, str]:
     """Check listing status via Lever public postings API."""
-    url = f"https://api.lever.co/v0/postings/{company}/{posting_id}"
+    host = "api.eu.lever.co" if is_eu else "api.lever.co"
+    url = f"https://{host}/v0/postings/{company}/{posting_id}"
     try:
         resp = await client.get(url)
         if resp.status_code == 200:
@@ -286,6 +303,30 @@ async def verify_lever_status(
         return ListingStatus.UNVERIFIED, "lever_api", "Lever API request timed out"
     except Exception as exc:
         return ListingStatus.UNVERIFIED, "lever_api", f"Lever API check error: {exc}"
+
+
+async def verify_smartrecruiters_status(
+    company: str,
+    posting_id: str,
+    client: httpx.AsyncClient,
+) -> tuple[ListingStatus, str, str]:
+    """Check listing status via SmartRecruiters public postings API."""
+    url = f"https://api.smartrecruiters.com/v1/companies/{company}/postings/{posting_id}"
+    try:
+        resp = await client.get(url)
+        if resp.status_code == 200:
+            return ListingStatus.OPEN, "smartrecruiters_api", "Confirmed open via SmartRecruiters API"
+        if resp.status_code == 404:
+            return ListingStatus.CLOSED, "smartrecruiters_api", "Confirmed closed (HTTP 404 via SmartRecruiters API)"
+        return (
+            ListingStatus.UNVERIFIED,
+            "smartrecruiters_api",
+            f"SmartRecruiters API returned unexpected status {resp.status_code}",
+        )
+    except httpx.TimeoutException:
+        return ListingStatus.UNVERIFIED, "smartrecruiters_api", "SmartRecruiters API request timed out"
+    except Exception as exc:
+        return ListingStatus.UNVERIFIED, "smartrecruiters_api", f"SmartRecruiters API check error: {exc}"
 
 
 async def verify_ashby_status(
@@ -409,7 +450,7 @@ async def verify_listing_status(
     if lever_match or source == "lever":
         if lever_match:
             company, posting_id = lever_match.group(1), lever_match.group(2)
-            return await verify_lever_status(company, posting_id, client)
+            return await verify_lever_status(company, posting_id, client, is_eu=".eu.lever.co" in url.lower())
 
     # 3. Ashby check
     ashby_match = re.search(r"ashbyhq\.com/([^/?#]+)/([^/?#]+)", url, re.IGNORECASE)
@@ -417,6 +458,13 @@ async def verify_listing_status(
         if ashby_match:
             board, job_id = ashby_match.group(1), ashby_match.group(2)
             return await verify_ashby_status(board, job_id, client)
+
+    # 4. SmartRecruiters check
+    sr_match = re.search(r"smartrecruiters\.com/(?:v1/companies/)?([^/?#]+)/(?:postings/)?([^/?#]+)", url, re.IGNORECASE)
+    if sr_match or source == "smartrecruiters":
+        if sr_match:
+            company, posting_id = sr_match.group(1), sr_match.group(2)
+            return await verify_smartrecruiters_status(company, posting_id, client)
 
     # 4. RSS or Generic providers without supported status API
     # Skip live HTTP probe entirely — a generic probe can NEVER confirm a listing

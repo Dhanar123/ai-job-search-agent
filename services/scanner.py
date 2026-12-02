@@ -17,7 +17,7 @@ from typing import Any, Callable, Coroutine
 from pydantic import BaseModel, Field
 
 from providers.base import JobPosting
-from providers import ashby, greenhouse, google_jobs, lever, rss
+from providers import ashby, gem, google_jobs, greenhouse, lever, rss, smartrecruiters, workable
 
 logger = logging.getLogger(__name__)
 
@@ -53,14 +53,20 @@ _PROVIDER_MAP: dict[
     "greenhouse": greenhouse.fetch_jobs,
     "lever": lever.fetch_jobs,
     "ashby": ashby.fetch_jobs,
+    "smartrecruiters": smartrecruiters.fetch_jobs,
+    "workable": workable.fetch_jobs,
+    "gem": gem.fetch_jobs,
     "rss": rss.fetch_jobs,
     "google_jobs": google_jobs.fetch_jobs,
 }
+
+_MAX_CONCURRENT_SCANS = 15
 
 
 async def _run_provider(
     provider_name: str,
     identifier: str,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> tuple[str, str, list[JobPosting], str | None]:
     """Run a single provider safely and return (provider, identifier, results, error).
 
@@ -72,7 +78,11 @@ async def _run_provider(
         return provider_name, identifier, [], f"Unknown provider: '{provider_name}'"
 
     try:
-        results = await fetch_fn(identifier)
+        if semaphore is not None:
+            async with semaphore:
+                results = await fetch_fn(identifier)
+        else:
+            results = await fetch_fn(identifier)
         return provider_name, identifier, results, None
     except Exception as exc:
         logger.warning("Provider %s [%s] failed: %s", provider_name, identifier, exc)
@@ -103,8 +113,9 @@ async def scan_all_providers(
     if not config.sources:
         return [], []
 
+    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_SCANS)
     tasks = [
-        _run_provider(src.provider, src.identifier)
+        _run_provider(src.provider, src.identifier, semaphore=semaphore)
         for src in config.sources
     ]
     outcomes = await asyncio.gather(*tasks)
