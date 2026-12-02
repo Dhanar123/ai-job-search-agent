@@ -11,18 +11,34 @@ block or cancel other providers.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import Any, Callable, Coroutine
 
+import httpx
 from pydantic import BaseModel, Field
 
 from providers.base import JobPosting
 from providers import ashby, gem, google_jobs, greenhouse, lever, rss, smartrecruiters, workable
+from services.portal_catalog import get_abstracted_portal_entries
 
 logger = logging.getLogger(__name__)
 
 # Re-export JobPosting so external consumers can import from scanner or providers
-__all__ = ["JobPosting", "ProviderConfig", "ScanConfig", "scan_all_providers"]
+__all__ = [
+    "DEFAULT_RSS_FEEDS",
+    "JobPosting",
+    "ProviderConfig",
+    "ScanConfig",
+    "get_abstracted_scan_sources",
+    "get_default_scan_config",
+    "scan_all_providers",
+]
+
+DEFAULT_RSS_FEEDS: tuple[str, ...] = (
+    "https://weworkremotely.com/categories/remote-programming-jobs.rss",
+    "https://www.python.org/jobs/feed/rss/",
+)
 
 
 # ── Data models ─────────────────────────────────────────────────────
@@ -60,13 +76,64 @@ _PROVIDER_MAP: dict[
     "google_jobs": google_jobs.fetch_jobs,
 }
 
-_MAX_CONCURRENT_SCANS = 15
+_MAX_CONCURRENT_SCANS = 12
+_PROVIDER_CALL_TIMEOUT = 50.0
+
+
+def get_abstracted_scan_sources(include_rss: bool = True) -> list[ProviderConfig]:
+    """Build the full deduplicated list of abstracted portal and feed sources.
+
+    Hides individual company tokens and platform selection behind one backend registry.
+    """
+    sources: list[ProviderConfig] = []
+    seen: set[tuple[str, str]] = set()
+
+    for portal in get_abstracted_portal_entries():
+        prov = portal.ats.strip().lower()
+        ident = portal.identifier.strip()
+        if not prov or not ident:
+            continue
+        key = (prov, ident.lower())
+        if key not in seen:
+            seen.add(key)
+            sources.append(ProviderConfig(provider=prov, identifier=ident))
+
+    if include_rss:
+        for feed_url in DEFAULT_RSS_FEEDS:
+            key = ("rss", feed_url.lower())
+            if key not in seen:
+                seen.add(key)
+                sources.append(ProviderConfig(provider="rss", identifier=feed_url))
+
+    return sources
+
+
+def get_default_scan_config(include_rss: bool = True) -> ScanConfig:
+    """Return a ready-to-run ScanConfig backed by all abstracted company portals."""
+    return ScanConfig(sources=get_abstracted_scan_sources(include_rss=include_rss))
+
+
+async def _invoke_provider(
+    fetch_fn: Callable[..., Coroutine[Any, Any, list[JobPosting]]],
+    identifier: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
+    """Call fetch_fn with shared HTTP client if its signature accepts it."""
+    if client is not None:
+        try:
+            params = inspect.signature(fetch_fn).parameters
+            if "client" in params:
+                return await fetch_fn(identifier, client=client)
+        except Exception:
+            pass
+    return await fetch_fn(identifier)
 
 
 async def _run_provider(
     provider_name: str,
     identifier: str,
     semaphore: asyncio.Semaphore | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> tuple[str, str, list[JobPosting], str | None]:
     """Run a single provider safely and return (provider, identifier, results, error).
 
@@ -80,9 +147,15 @@ async def _run_provider(
     try:
         if semaphore is not None:
             async with semaphore:
-                results = await fetch_fn(identifier)
+                results = await asyncio.wait_for(
+                    _invoke_provider(fetch_fn, identifier, client=client),
+                    timeout=_PROVIDER_CALL_TIMEOUT,
+                )
         else:
-            results = await fetch_fn(identifier)
+            results = await asyncio.wait_for(
+                _invoke_provider(fetch_fn, identifier, client=client),
+                timeout=_PROVIDER_CALL_TIMEOUT,
+            )
         return provider_name, identifier, results, None
     except Exception as exc:
         logger.warning("Provider %s [%s] failed: %s", provider_name, identifier, exc)
@@ -114,11 +187,19 @@ async def scan_all_providers(
         return [], []
 
     semaphore = asyncio.Semaphore(_MAX_CONCURRENT_SCANS)
-    tasks = [
-        _run_provider(src.provider, src.identifier, semaphore=semaphore)
-        for src in config.sources
-    ]
-    outcomes = await asyncio.gather(*tasks)
+    limits = httpx.Limits(max_connections=25, max_keepalive_connections=15)
+    timeout = httpx.Timeout(45.0, connect=10.0)
+    async with httpx.AsyncClient(timeout=timeout, limits=limits) as shared_client:
+        tasks = [
+            _run_provider(
+                src.provider,
+                src.identifier,
+                semaphore=semaphore,
+                client=shared_client,
+            )
+            for src in config.sources
+        ]
+        outcomes = await asyncio.gather(*tasks)
 
     jobs: list[JobPosting] = []
     errors: list[dict[str, str]] = []

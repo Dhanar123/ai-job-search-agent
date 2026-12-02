@@ -131,6 +131,33 @@ def get_default_tokens_by_ats(ats: str) -> str:
     return ", ".join(tokens)
 
 
+def get_abstracted_portal_entries() -> list[CompanyPortal]:
+    """Return deduplicated curated portals across all supported platforms.
+
+    Abstracts company selection and ATS platform routing from callers.
+    """
+    seen: set[tuple[str, str]] = set()
+    entries: list[CompanyPortal] = []
+    for portal in load_curated_portals():
+        key = (portal.ats.strip().lower(), portal.identifier.strip().lower())
+        if key not in seen:
+            seen.add(key)
+            entries.append(portal)
+    return entries
+
+
+def get_portal_abstraction_summary() -> dict[str, int]:
+    """Return counts of curated companies, total directory companies, and platforms."""
+    curated = load_curated_portals()
+    directory = load_employer_directory()
+    platforms = {p.ats for p in curated} | {p.ats for p in directory}
+    return {
+        "curated_companies": len(curated),
+        "directory_companies": len(directory),
+        "platforms": len(platforms),
+    }
+
+
 def search_employer_directory(
     query: str,
     ats_filter: list[str] | None = None,

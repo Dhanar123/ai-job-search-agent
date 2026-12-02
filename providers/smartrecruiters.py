@@ -48,7 +48,10 @@ def _format_location(loc: dict) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-async def fetch_jobs(company_id: str) -> list[JobPosting]:
+async def fetch_jobs(
+    company_id: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
     """Fetch open job postings from a SmartRecruiters board.
 
     Args:
@@ -66,12 +69,13 @@ async def fetch_jobs(company_id: str) -> list[JobPosting]:
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
     all_items: list[dict] = []
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as client:
+    async def _paginate(http_client: httpx.AsyncClient) -> None:
         for page in range(_MAX_PAGES):
             offset = page * _PAGE_SIZE
-            resp = await client.get(
+            resp = await http_client.get(
                 f"{_BASE_URL}/{slug}/postings",
                 params={"limit": _PAGE_SIZE, "offset": offset},
+                headers=headers,
             )
             resp.raise_for_status()
 
@@ -89,6 +93,12 @@ async def fetch_jobs(company_id: str) -> list[JobPosting]:
             total_found = int(data.get("totalFound", 0) or 0)
             if len(all_items) >= total_found or len(content) < _PAGE_SIZE:
                 break
+
+    if client is not None:
+        await _paginate(client)
+    else:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as owned_client:
+            await _paginate(owned_client)
 
     results: list[JobPosting] = []
     for item in all_items:

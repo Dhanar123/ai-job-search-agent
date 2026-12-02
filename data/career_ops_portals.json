@@ -478,6 +478,15 @@
       "source": "built-in"
     },
     {
+      "name": "Databricks",
+      "ats": "greenhouse",
+      "board": "databricks",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/databricks",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Datadog",
       "ats": "greenhouse",
       "board": "datadog",
@@ -485,6 +494,15 @@
       "careers_url": "https://job-boards.greenhouse.io/datadog",
       "pack": "Cloud, DevTools & Infra",
       "source": "built-in"
+    },
+    {
+      "name": "Druva",
+      "ats": "greenhouse",
+      "board": "druva",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/druva",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
     },
     {
       "name": "Elastic",
@@ -568,6 +586,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Notion",
+      "ats": "ashby",
+      "board": "notion",
+      "region": "",
+      "careers_url": "https://jobs.ashbyhq.com/notion",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Pinecone",
       "ats": "ashby",
       "board": "pinecone",
@@ -640,6 +667,15 @@
       "source": "built-in"
     },
     {
+      "name": "Snowflake",
+      "ats": "ashby",
+      "board": "snowflake",
+      "region": "",
+      "careers_url": "https://jobs.ashbyhq.com/snowflake",
+      "pack": "Cloud, DevTools & Infra",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Supabase",
       "ats": "ashby",
       "board": "supabase",
@@ -710,6 +746,15 @@
       "careers_url": "https://job-boards.greenhouse.io/airbnb",
       "pack": "Consumer & Product Tech",
       "source": "built-in"
+    },
+    {
+      "name": "Cars24",
+      "ats": "smartrecruiters",
+      "board": "cars24",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/cars24",
+      "pack": "Consumer & Product Tech",
+      "source": "career-ops-directory"
     },
     {
       "name": "Instacart",
@@ -874,6 +919,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Zscaler",
+      "ats": "greenhouse",
+      "board": "zscaler",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/zscaler",
+      "pack": "Cybersecurity",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Amplemarket",
       "ats": "greenhouse",
       "board": "amplemarket",
@@ -964,6 +1018,15 @@
       "source": "career-ops"
     },
     {
+      "name": "HubSpot",
+      "ats": "greenhouse",
+      "board": "hubspotjobs",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/hubspotjobs",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "InMobi",
       "ats": "greenhouse",
       "board": "inmobi",
@@ -1007,6 +1070,15 @@
       "careers_url": "https://jobs.ashbyhq.com/legora",
       "pack": "Enterprise & Global Tech",
       "source": "career-ops"
+    },
+    {
+      "name": "MindTickle",
+      "ats": "smartrecruiters",
+      "board": "mindtickle",
+      "region": "",
+      "careers_url": "https://careers.smartrecruiters.com/mindtickle",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
     },
     {
       "name": "Palantir",
@@ -1081,6 +1153,15 @@
       "source": "career-ops"
     },
     {
+      "name": "Zenoti",
+      "ats": "greenhouse",
+      "board": "zenoti",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/zenoti",
+      "pack": "Enterprise & Global Tech",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Addi",
       "ats": "ashby",
       "board": "addi",
@@ -1126,6 +1207,15 @@
       "source": "built-in"
     },
     {
+      "name": "CRED",
+      "ats": "lever",
+      "board": "cred",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/cred",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Deuna",
       "ats": "lever",
       "board": "deuna",
@@ -1151,6 +1241,15 @@
       "careers_url": "https://job-boards.greenhouse.io/ebanx",
       "pack": "Fintech & Payments",
       "source": "career-ops"
+    },
+    {
+      "name": "Groww",
+      "ats": "greenhouse",
+      "board": "groww",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/groww",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
     },
     {
       "name": "Mollie",
@@ -1207,6 +1306,15 @@
       "source": "built-in"
     },
     {
+      "name": "Razorpay",
+      "ats": "greenhouse",
+      "board": "razorpaysoftwareprivatelimited",
+      "region": "us",
+      "careers_url": "https://job-boards.greenhouse.io/razorpaysoftwareprivatelimited",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
+    },
+    {
       "name": "Robinhood",
       "ats": "greenhouse",
       "board": "robinhood",
@@ -1259,6 +1367,15 @@
       "careers_url": "https://jobs.lever.co/yuno",
       "pack": "Fintech & Payments",
       "source": "career-ops"
+    },
+    {
+      "name": "Zeta",
+      "ats": "lever",
+      "board": "zeta",
+      "region": "us",
+      "careers_url": "https://jobs.lever.co/zeta",
+      "pack": "Fintech & Payments",
+      "source": "career-ops-directory"
     }
   ]
 }

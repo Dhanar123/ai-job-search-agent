@@ -43,16 +43,9 @@ from services.filtering import (
     filter_jobs,
 )
 from services.matching import AIEligibility, MatchResult, rank_jobs
-from services.portal_catalog import (
-    get_pack_names,
-    get_portals_by_pack,
-    load_curated_portals,
-    load_employer_directory,
-    parse_portal_input,
-    search_employer_directory,
-)
+from services.portal_catalog import get_portal_abstraction_summary
 from services.resume_parser import ResumeParseError, parse_resume
-from services.scanner import ProviderConfig, ScanConfig, scan_all_providers
+from services.scanner import ProviderConfig, ScanConfig, get_abstracted_scan_sources, scan_all_providers
 from services.validation import (
     ListingStatus,
     ValidatedJobResult,
@@ -228,8 +221,6 @@ def init_session_state() -> None:
         st.session_state.active_tab = 0
     if "alumni_report" not in st.session_state:
         st.session_state.alumni_report = None
-    if "pinned_portals" not in st.session_state:
-        st.session_state.pinned_portals = {}
 
 
 init_session_state()
@@ -426,237 +417,15 @@ with st.sidebar:
 
     st.markdown("---")
 
-    # 3. Job Board Sources Configuration
-    st.subheader("🌐 Discovery Sources")
-    curated_all = load_curated_portals()
-    dir_all = load_employer_directory()
+    # 3. Abstracted Multi-Platform Discovery Engine
+    st.subheader("🌐 Discovery Engine")
+    portal_summary = get_portal_abstraction_summary()
+    active_sources: list[ProviderConfig] = get_abstracted_scan_sources(include_rss=True)
+    st.success(f"🏢 **{len(active_sources)} Company Portals Active**")
     st.caption(
-        f"Scan direct company ATS portals (**{len(curated_all)} curated** · "
-        f"**{len(dir_all):,} registry**) or open web."
+        f"Automated multi-platform scanning enabled across {portal_summary['platforms']} "
+        "ATS networks and job feeds."
     )
-
-    # ── Career-Ops Curated Company Packs ──
-    all_packs = get_pack_names()
-    pack_counts = {
-        pk: sum(1 for c in curated_all if c.pack == pk)
-        for pk in all_packs
-    }
-    select_all_packs = st.checkbox(
-        f"📦 Include All Career-Ops Curated Packs ({len(curated_all)} companies)",
-        value=False,
-        help="Includes all 140 verified companies across AI Labs, DevTools, Cybersecurity, Fintech, and Enterprise packs.",
-    )
-    selected_packs = st.multiselect(
-        "Career-Ops Company Packs",
-        options=all_packs,
-        default=all_packs if select_all_packs else ["AI Labs & Voice AI"],
-        format_func=lambda pk: f"{pk} ({pack_counts.get(pk, 0)})",
-        disabled=select_all_packs,
-        help="One-click curated packs derived from career-ops tracked_companies.",
-    )
-    if select_all_packs:
-        selected_packs = all_packs
-
-    # ── Search 20,000+ Career-Ops Employer Directory ──
-    with st.expander("🔎 Search 20k+ Career-Ops Companies", expanded=False):
-        dir_search = st.text_input(
-            "Find Company Portal",
-            placeholder="e.g. zscaler, canva, postman, databricks...",
-            key="dir_portal_search",
-        )
-        if dir_search.strip():
-            matches = search_employer_directory(dir_search.strip(), limit=25)
-            if matches:
-                match_map = {f"{m.ats}:{m.identifier}": m for m in matches}
-                picked_keys = st.multiselect(
-                    "Select company portals to add",
-                    options=list(match_map.keys()),
-                    format_func=lambda k: match_map[k].label,
-                    key="dir_portal_picker",
-                )
-                if st.button("➕ Pin Selected Portals", key="pin_portals_btn", use_container_width=True):
-                    for k in picked_keys:
-                        p_obj = match_map[k]
-                        st.session_state.pinned_portals[k] = p_obj.model_dump()
-                    st.rerun()
-            else:
-                st.caption("No matching company boards found.")
-
-        if st.session_state.pinned_portals:
-            pinned_keys = list(st.session_state.pinned_portals.keys())
-            kept_keys = st.multiselect(
-                "📌 Pinned Registry Portals",
-                options=pinned_keys,
-                default=pinned_keys,
-                format_func=lambda k: (
-                    f"{st.session_state.pinned_portals[k]['name']} "
-                    f"[{st.session_state.pinned_portals[k]['ats']}: "
-                    f"{st.session_state.pinned_portals[k]['board']}]"
-                ),
-                key="pinned_portals_active",
-            )
-            if len(kept_keys) != len(pinned_keys):
-                st.session_state.pinned_portals = {
-                    k: st.session_state.pinned_portals[k] for k in kept_keys
-                }
-
-    st.markdown("---")
-    st.caption("**Specific ATS Boards:** Tokens or full URLs (comma-separated).")
-
-    include_gh = st.checkbox(
-        "Greenhouse",
-        value=True,
-        help="Supports board tokens or full boards.greenhouse.io / job-boards.greenhouse.io URLs",
-    )
-    gh_board = st.text_input(
-        "Greenhouse Board(s)",
-        value="cloudflare, stripe, mongodb, datadog, elastic, samsara, brex, gitlab, coinbase, rubrik, affirm, airbnb, pinterest, robinhood, reddit, figma, twilio, instacart, inmobi, anthropic, vercel, airtable, gleanwork, planetscale, wizinc, chainguard, celonis",
-        help="Enter comma-separated tokens or Greenhouse URLs",
-        disabled=not include_gh,
-    )
-
-    include_ashby = st.checkbox(
-        "Ashby",
-        value=True,
-        help="Supports Ashby slugs or full jobs.ashbyhq.com URLs",
-    )
-    ashby_board = st.text_input(
-        "Ashby Board(s)",
-        value="openai, ramp, perplexity, ashby, sentry, replit, linear, synthesia, posthog, elevenlabs, cohere, langchain, pinecone, mistral.ai, supabase, resend, clerk, temporal, runway-ml, lovable, 1password, semgrep, hackerone",
-        help="Enter comma-separated slugs or Ashby URLs",
-        disabled=not include_ashby,
-    )
-
-    include_lever = st.checkbox(
-        "Lever",
-        value=True,
-        help="Supports Lever slugs (prefix eu: for EU boards) or full jobs.lever.co URLs",
-    )
-    lever_company = st.text_input(
-        "Lever Slug(s)",
-        value="palantir, spotify, tinybird, pigment, eu:diabolocom, sophos",
-        help="Enter comma-separated slugs or Lever URLs",
-        disabled=not include_lever,
-    )
-
-    include_sr = st.checkbox(
-        "SmartRecruiters",
-        value=True,
-        help="Supports SmartRecruiters company IDs or careers.smartrecruiters.com URLs",
-    )
-    sr_board = st.text_input(
-        "SmartRecruiters ID(s)",
-        value="freshworks",
-        help="Enter comma-separated company IDs or SmartRecruiters URLs",
-        disabled=not include_sr,
-    )
-
-    include_workable = st.checkbox(
-        "Workable",
-        value=True,
-        help="Supports Workable slugs or apply.workable.com URLs",
-    )
-    workable_board = st.text_input(
-        "Workable Slug(s)",
-        value="huggingface, semios",
-        help="Enter comma-separated slugs or Workable URLs",
-        disabled=not include_workable,
-    )
-
-    include_gem = st.checkbox(
-        "Gem",
-        value=True,
-        help="Supports Gem board slugs or jobs.gem.com URLs",
-    )
-    gem_board = st.text_input(
-        "Gem Board(s)",
-        value="retool, gem",
-        help="Enter comma-separated slugs or Gem URLs",
-        disabled=not include_gem,
-    )
-
-    include_rss = st.checkbox("RSS Job Feed", value=True, help="Aggregator feeds containing verified remote programming jobs")
-    rss_feed = st.text_input(
-        "RSS URL(s)",
-        value="https://weworkremotely.com/categories/remote-programming-jobs.rss",
-        help="Comma-separated RSS feed URLs",
-        disabled=not include_rss,
-    )
-
-    # ── Google Jobs Open Web Search (Optional) ──
-    include_google_jobs = st.checkbox(
-        "🌍 Google Jobs (Open Web - Startups, Mid-Tech & Service MNCs)",
-        value=False,
-        help="Searches jobs from all companies via Serper Google Search API.",
-    )
-    google_jobs_query = st.text_input(
-        "Google Jobs Search Query",
-        value="Software Engineer India",
-        help="Search query for Google Jobs (e.g. 'Software Engineer India', 'Python Developer Coimbatore')",
-        disabled=not include_google_jobs,
-    )
-
-
-# Build deduplicated list of active provider configs
-active_sources: list[ProviderConfig] = []
-_seen_source_keys: set[tuple[str, str]] = set()
-
-
-def _add_source(provider: str, identifier: str) -> None:
-    p_norm = provider.strip().lower()
-    i_clean = identifier.strip()
-    if not p_norm or not i_clean:
-        return
-    if p_norm != "google_jobs" and p_norm != "rss":
-        parsed_ats, parsed_board, parsed_region = parse_portal_input(i_clean, p_norm)
-        if not parsed_board:
-            return
-        p_norm = parsed_ats or p_norm
-        i_clean = f"eu:{parsed_board}" if (p_norm == "lever" and parsed_region == "eu") else parsed_board
-
-    dedup_key = (p_norm, i_clean.lower())
-    if dedup_key not in _seen_source_keys:
-        _seen_source_keys.add(dedup_key)
-        active_sources.append(ProviderConfig(provider=p_norm, identifier=i_clean))
-
-
-for portal in get_portals_by_pack(selected_packs):
-    _add_source(portal.ats, portal.identifier)
-
-for p_dict in st.session_state.pinned_portals.values():
-    p_ats = p_dict.get("ats", "")
-    p_board = p_dict.get("board", "")
-    p_reg = p_dict.get("region", "")
-    ident = f"eu:{p_board}" if (p_ats == "lever" and p_reg == "eu") else p_board
-    _add_source(p_ats, ident)
-
-if include_gh and gh_board.strip():
-    for token in gh_board.split(","):
-        _add_source("greenhouse", token)
-if include_ashby and ashby_board.strip():
-    for token in ashby_board.split(","):
-        _add_source("ashby", token)
-if include_lever and lever_company.strip():
-    for token in lever_company.split(","):
-        _add_source("lever", token)
-if include_sr and sr_board.strip():
-    for token in sr_board.split(","):
-        _add_source("smartrecruiters", token)
-if include_workable and workable_board.strip():
-    for token in workable_board.split(","):
-        _add_source("workable", token)
-if include_gem and gem_board.strip():
-    for token in gem_board.split(","):
-        _add_source("gem", token)
-if include_rss and rss_feed.strip():
-    for url in rss_feed.split(","):
-        _add_source("rss", url)
-if include_google_jobs and google_jobs_query.strip():
-    for q_item in google_jobs_query.split(","):
-        _add_source("google_jobs", q_item)
-
-with st.sidebar:
-    st.caption(f"✅ **{len(active_sources)} unique company portals** queued for scan")
 
 
 # ── Main Header ─────────────────────────────────────────────────────
@@ -773,7 +542,7 @@ with tab_criteria:
     # ── Trigger Pipeline Execution ──────────────────────────────────
     if search_pressed:
         if not active_sources:
-            st.error("Please enable at least one job source in the sidebar.")
+            st.error("No company portals are available in the backend catalog.")
         else:
             # Parse inputs into FilterCriteria
             parsed_roles = [r.strip() for r in roles_input.split(",") if r.strip()]

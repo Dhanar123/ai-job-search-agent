@@ -20,7 +20,10 @@ _BASE_URL = "https://api.ashbyhq.com/posting-api/job-board"
 _TIMEOUT = 25.0
 
 
-async def fetch_jobs(board_slug: str) -> list[JobPosting]:
+async def fetch_jobs(
+    board_slug: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
     """Fetch open job postings from an Ashby board.
 
     Args:
@@ -43,9 +46,13 @@ async def fetch_jobs(board_slug: str) -> list[JobPosting]:
     url = f"{_BASE_URL}/{slug}"
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as client:
-        resp = await client.get(url)
+    if client is not None:
+        resp = await client.get(url, headers=headers)
         resp.raise_for_status()
+    else:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as owned_client:
+            resp = await owned_client.get(url)
+            resp.raise_for_status()
 
     try:
         data = resp.json()

@@ -11,9 +11,8 @@ from urllib.parse import urlparse
 
 import feedparser
 import httpx
-from bs4 import BeautifulSoup
 
-from providers.base import JobPosting, ProviderError
+from providers.base import JobPosting, ProviderError, strip_html
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +23,9 @@ class FeedParseError(ProviderError):
     """Raised when an RSS/Atom feed cannot be fetched or parsed."""
 
 
-def _strip_html(html: str) -> str:
+def _strip_html(raw_html: str) -> str:
     """Convert HTML content to clean plain text."""
-    if not html:
-        return ""
-    return BeautifulSoup(html, "lxml").get_text(separator="\n", strip=True)
+    return strip_html(raw_html)
 
 
 def _extract_company_from_url(url: str) -> str:
@@ -41,7 +38,10 @@ def _extract_company_from_url(url: str) -> str:
         return ""
 
 
-async def fetch_jobs(feed_url: str) -> list[JobPosting]:
+async def fetch_jobs(
+    feed_url: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
     """Parse job postings from an RSS or Atom feed.
 
     Downloads the feed content over HTTP with timeout control,
@@ -66,9 +66,13 @@ async def fetch_jobs(feed_url: str) -> list[JobPosting]:
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Feed Reader)"}
 
     # Fetch raw XML with explicit timeout
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers, follow_redirects=True) as client:
-        resp = await client.get(url)
+    if client is not None:
+        resp = await client.get(url, headers=headers, follow_redirects=True)
         resp.raise_for_status()
+    else:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers, follow_redirects=True) as owned_client:
+            resp = await owned_client.get(url)
+            resp.raise_for_status()
 
     feed = feedparser.parse(resp.text)
 

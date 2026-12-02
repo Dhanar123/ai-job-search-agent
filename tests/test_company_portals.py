@@ -6,8 +6,11 @@ import httpx
 import pytest
 
 from providers import gem, greenhouse, lever, smartrecruiters, workable
+from providers.base import strip_html
 from services.portal_catalog import (
+    get_abstracted_portal_entries,
     get_pack_names,
+    get_portal_abstraction_summary,
     get_portals_by_pack,
     load_curated_portals,
     load_employer_directory,
@@ -15,7 +18,13 @@ from services.portal_catalog import (
     resolve_company_display_name,
     search_employer_directory,
 )
-from services.scanner import ProviderConfig, ScanConfig, scan_all_providers
+from services.scanner import (
+    ProviderConfig,
+    ScanConfig,
+    get_abstracted_scan_sources,
+    get_default_scan_config,
+    scan_all_providers,
+)
 from services.validation import ListingStatus, get_provider_identifier, verify_listing_status
 
 
@@ -256,3 +265,24 @@ async def test_scanner_supports_all_new_providers(monkeypatch):
     jobs, errors = await scan_all_providers(cfg)
     assert errors == []
     assert jobs == []
+
+
+def test_abstracted_sources_and_strip_html():
+    summary = get_portal_abstraction_summary()
+    assert summary["curated_companies"] >= 150
+    assert summary["directory_companies"] >= 20000
+    assert summary["platforms"] >= 5
+
+    entries = get_abstracted_portal_entries()
+    sources = get_abstracted_scan_sources(include_rss=True)
+    cfg = get_default_scan_config(include_rss=True)
+    assert len(sources) > len(entries)
+    assert len(cfg.sources) == len(sources)
+    providers_present = {s.provider for s in sources}
+    assert {"greenhouse", "ashby", "lever", "smartrecruiters", "workable", "gem", "rss"}.issubset(providers_present)
+
+    cleaned = strip_html("&lt;p&gt;Hello &amp; <b>World</b>&lt;/p&gt;<script>bad()</script><ul><li>Python</li></ul>")
+    assert "Hello & World" in cleaned
+    assert "Python" in cleaned
+    assert "bad()" not in cleaned
+

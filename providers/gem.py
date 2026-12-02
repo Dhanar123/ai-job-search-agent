@@ -9,15 +9,14 @@ from __future__ import annotations
 import logging
 
 import httpx
-from bs4 import BeautifulSoup
 
-from providers.base import JobPosting, ProviderError
+from providers.base import JobPosting, ProviderError, strip_html
 from services.portal_catalog import parse_portal_input, resolve_company_display_name
 
 logger = logging.getLogger(__name__)
 
 _GEM_GRAPHQL_URL = "https://jobs.gem.com/api/public/graphql/batch"
-_TIMEOUT = 15.0
+_TIMEOUT = 25.0
 
 _LIST_QUERY = """query JobBoardList($boardId: String!) {
   oatsExternalJobPostings(boardId: $boardId) {
@@ -53,11 +52,9 @@ _DETAIL_QUERY = """query ExternalJobPostingQuery($boardId: String!, $extId: Stri
 }"""
 
 
-def _strip_html(html: str) -> str:
+def _strip_html(raw_html: str) -> str:
     """Convert HTML snippet to clean plain text."""
-    if not html:
-        return ""
-    return BeautifulSoup(html, "lxml").get_text(separator="\n", strip=True)
+    return strip_html(raw_html)
 
 
 def _format_location(posting: dict) -> str:
@@ -83,7 +80,10 @@ def _format_location(posting: dict) -> str:
     return text
 
 
-async def fetch_jobs(board_slug: str) -> list[JobPosting]:
+async def fetch_jobs(
+    board_slug: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
     """Fetch open job postings from a Gem public job board.
 
     Args:
@@ -111,41 +111,51 @@ async def fetch_jobs(board_slug: str) -> list[JobPosting]:
         }
     ]
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as client:
-        resp = await client.post(_GEM_GRAPHQL_URL, json=list_payload)
+    async def _run_batch(http_client: httpx.AsyncClient) -> tuple[list[dict], dict[str, dict]]:
+        resp = await http_client.post(_GEM_GRAPHQL_URL, json=list_payload, headers=headers)
         resp.raise_for_status()
 
         try:
             batch_res = resp.json()
             board_data = (batch_res[0].get("data") or {}).get("oatsExternalJobPostings")
-            postings: list[dict] = (board_data or {}).get("jobPostings") or []
+            found_postings: list[dict] = (board_data or {}).get("jobPostings") or []
         except Exception as exc:
             raise ProviderError(f"Malformed JSON response from Gem [{slug}]: {exc}") from exc
 
-        if not postings:
-            return []
+        if not found_postings:
+            return [], {}
 
-        # Batch fetch descriptions in a single request (up to 40 postings)
-        detail_map: dict[str, dict] = {}
+        d_map: dict[str, dict] = {}
         detail_ops = [
             {
                 "operationName": "ExternalJobPostingQuery",
                 "variables": {"boardId": slug, "extId": str(p["extId"])},
                 "query": _DETAIL_QUERY,
             }
-            for p in postings[:40]
+            for p in found_postings[:40]
             if p.get("extId")
         ]
         if detail_ops:
             try:
-                d_resp = await client.post(_GEM_GRAPHQL_URL, json=detail_ops)
+                d_resp = await http_client.post(_GEM_GRAPHQL_URL, json=detail_ops, headers=headers)
                 if d_resp.status_code == 200:
                     for op_res in d_resp.json():
                         item = (op_res.get("data") or {}).get("oatsExternalJobPosting")
                         if item and item.get("extId"):
-                            detail_map[str(item["extId"])] = item
+                            d_map[str(item["extId"])] = item
             except Exception as exc:
                 logger.debug("Gem detail batch failed for [%s]: %s", slug, exc)
+
+        return found_postings, d_map
+
+    if client is not None:
+        postings, detail_map = await _run_batch(client)
+    else:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as owned_client:
+            postings, detail_map = await _run_batch(owned_client)
+
+    if not postings:
+        return []
 
     results: list[JobPosting] = []
     for p in postings:

@@ -10,9 +10,8 @@ from __future__ import annotations
 import logging
 
 import httpx
-from bs4 import BeautifulSoup
 
-from providers.base import JobPosting, ProviderError
+from providers.base import JobPosting, ProviderError, strip_html
 from services.portal_catalog import parse_portal_input, resolve_company_display_name
 
 logger = logging.getLogger(__name__)
@@ -21,14 +20,15 @@ _BASE_URL = "https://boards-api.greenhouse.io/v1/boards"
 _TIMEOUT = 25.0
 
 
-def _strip_html(html: str) -> str:
+def _strip_html(raw_html: str) -> str:
     """Convert HTML content to clean plain text."""
-    if not html:
-        return ""
-    return BeautifulSoup(html, "lxml").get_text(separator="\n", strip=True)
+    return strip_html(raw_html)
 
 
-async def fetch_jobs(board_token: str) -> list[JobPosting]:
+async def fetch_jobs(
+    board_token: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
     """Fetch open job postings from a Greenhouse board.
 
     Uses the public boards API with ``content=true`` to include
@@ -55,9 +55,13 @@ async def fetch_jobs(board_token: str) -> list[JobPosting]:
     params = {"content": "true"}
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as client:
-        resp = await client.get(url, params=params)
+    if client is not None:
+        resp = await client.get(url, params=params, headers=headers)
         resp.raise_for_status()
+    else:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as owned_client:
+            resp = await owned_client.get(url, params=params)
+            resp.raise_for_status()
 
     try:
         data = resp.json()
