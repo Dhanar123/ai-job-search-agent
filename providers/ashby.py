@@ -12,14 +12,18 @@ import logging
 import httpx
 
 from providers.base import JobPosting, ProviderError
+from services.portal_catalog import parse_portal_input, resolve_company_display_name
 
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://api.ashbyhq.com/posting-api/job-board"
-_TIMEOUT = 15.0
+_TIMEOUT = 25.0
 
 
-async def fetch_jobs(board_slug: str) -> list[JobPosting]:
+async def fetch_jobs(
+    board_slug: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[JobPosting]:
     """Fetch open job postings from an Ashby board.
 
     Args:
@@ -34,16 +38,21 @@ async def fetch_jobs(board_slug: str) -> list[JobPosting]:
         httpx.TimeoutException: On connection or read timeouts.
         ProviderError: On malformed or unreadable responses.
     """
-    slug = board_slug.strip()
+    _, slug, _ = parse_portal_input(board_slug, "ashby")
     if not slug:
         return []
 
+    company_name = resolve_company_display_name("ashby", slug)
     url = f"{_BASE_URL}/{slug}"
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as client:
-        resp = await client.get(url)
+    if client is not None:
+        resp = await client.get(url, headers=headers)
         resp.raise_for_status()
+    else:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, headers=headers) as owned_client:
+            resp = await owned_client.get(url)
+            resp.raise_for_status()
 
     try:
         data = resp.json()
@@ -78,7 +87,7 @@ async def fetch_jobs(board_slug: str) -> list[JobPosting]:
         results.append(
             JobPosting(
                 title=str(job.get("title", "")).strip(),
-                company=slug,
+                company=company_name,
                 location=location.strip(),
                 url=str(canonical_url).strip(),
                 apply_url=str(apply_url).strip(),

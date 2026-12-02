@@ -43,8 +43,9 @@ from services.filtering import (
     filter_jobs,
 )
 from services.matching import AIEligibility, MatchResult, rank_jobs
+from services.portal_catalog import get_portal_abstraction_summary
 from services.resume_parser import ResumeParseError, parse_resume
-from services.scanner import ProviderConfig, ScanConfig, scan_all_providers
+from services.scanner import ProviderConfig, ScanConfig, get_abstracted_scan_sources, scan_all_providers
 from services.validation import (
     ListingStatus,
     ValidatedJobResult,
@@ -416,86 +417,15 @@ with st.sidebar:
 
     st.markdown("---")
 
-    # 3. Job Board Sources Configuration
-    st.subheader("🌐 Discovery Sources")
-    st.caption("Scan open web via Google Jobs (all companies) or specific ATS boards.")
-
-    # ── Google Jobs Open Web Search ──
-    include_google_jobs = st.checkbox(
-        "🌍 Google Jobs (Open Web - Startups, Mid-Tech & Service MNCs)",
-        value=False,
-        help="Searches jobs from all companies (Zoho, TCS, Infosys, startups, etc.) via Serper Google Jobs API without needing individual board tokens.",
+    # 3. Abstracted Multi-Platform Discovery Engine
+    st.subheader("🌐 Discovery Engine")
+    portal_summary = get_portal_abstraction_summary()
+    active_sources: list[ProviderConfig] = get_abstracted_scan_sources(include_rss=True)
+    st.success(f"🏢 **{len(active_sources)} Company Portals Active**")
+    st.caption(
+        f"Automated multi-platform scanning enabled across {portal_summary['platforms']} "
+        "ATS networks and job feeds."
     )
-    google_jobs_query = st.text_input(
-        "Google Jobs Search Query",
-        value="Software Engineer India",
-        help="Search query for Google Jobs (e.g. 'Software Engineer India', 'Python Developer Coimbatore', 'Backend Engineer Remote')",
-        disabled=not include_google_jobs,
-    )
-
-    st.markdown("---")
-    st.caption("**Specific ATS Boards:** Enter comma-separated tokens.")
-
-    include_gh = st.checkbox("Greenhouse", value=True, help="Companies like Cloudflare, Stripe, MongoDB, Datadog, Figma, Airbnb, etc.")
-    gh_board = st.text_input(
-        "Greenhouse Board(s)",
-        value="cloudflare, stripe, mongodb, datadog, elastic, samsara, brex, gitlab, coinbase, rubrik, affirm, airbnb, pinterest, robinhood, reddit, figma, twilio, instacart, inmobi",
-        help="Enter one or more comma-separated tokens",
-        disabled=not include_gh,
-    )
-
-    include_ashby = st.checkbox("Ashby", value=True, help="Companies like OpenAI, Ramp, Perplexity, Linear, Sentry, etc.")
-    ashby_board = st.text_input(
-        "Ashby Board(s)",
-        value="openai, ramp, perplexity, ashby, sentry, replit, linear, synthesia, posthog",
-        help="Enter one or more comma-separated slugs",
-        disabled=not include_ashby,
-    )
-
-    include_lever = st.checkbox("Lever", value=True, help="Companies like Palantir, Spotify, etc.")
-    lever_company = st.text_input(
-        "Lever Slug(s)",
-        value="palantir, spotify",
-        help="Enter one or more comma-separated slugs",
-        disabled=not include_lever,
-    )
-
-    include_rss = st.checkbox("RSS Job Feed", value=True, help="Aggregator feeds containing verified remote programming jobs")
-    rss_feed = st.text_input(
-        "RSS URL(s)",
-        value="https://weworkremotely.com/categories/remote-programming-jobs.rss",
-        help="Comma-separated RSS feed URLs",
-        disabled=not include_rss,
-    )
-
-
-# Build list of active provider configs (supports comma-separated tokens)
-active_sources: list[ProviderConfig] = []
-if include_google_jobs and google_jobs_query.strip():
-    for q_item in google_jobs_query.split(","):
-        q_clean = q_item.strip()
-        if q_clean:
-            active_sources.append(ProviderConfig(provider="google_jobs", identifier=q_clean))
-if include_gh and gh_board.strip():
-    for token in gh_board.split(","):
-        t = token.strip()
-        if t:
-            active_sources.append(ProviderConfig(provider="greenhouse", identifier=t))
-if include_lever and lever_company.strip():
-    for token in lever_company.split(","):
-        t = token.strip()
-        if t:
-            active_sources.append(ProviderConfig(provider="lever", identifier=t))
-if include_ashby and ashby_board.strip():
-    for token in ashby_board.split(","):
-        t = token.strip()
-        if t:
-            active_sources.append(ProviderConfig(provider="ashby", identifier=t))
-if include_rss and rss_feed.strip():
-    for url in rss_feed.split(","):
-        u = url.strip()
-        if u:
-            active_sources.append(ProviderConfig(provider="rss", identifier=u))
 
 
 # ── Main Header ─────────────────────────────────────────────────────
@@ -612,7 +542,7 @@ with tab_criteria:
     # ── Trigger Pipeline Execution ──────────────────────────────────
     if search_pressed:
         if not active_sources:
-            st.error("Please enable at least one job source in the sidebar.")
+            st.error("No company portals are available in the backend catalog.")
         else:
             # Parse inputs into FilterCriteria
             parsed_roles = [r.strip() for r in roles_input.split(",") if r.strip()]
