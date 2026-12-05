@@ -23,6 +23,7 @@ _TIMEOUT = 25.0
 async def fetch_jobs(
     board_slug: str,
     client: httpx.AsyncClient | None = None,
+    include_content: bool = True,
 ) -> list[JobPosting]:
     """Fetch open job postings from an Ashby board.
 
@@ -80,7 +81,8 @@ async def fetch_jobs(
         all_locs = ([str(primary_loc)] if primary_loc else []) + [str(n) for n in sec_names if n]
         location = ", ".join(all_locs) if all_locs else ""
 
-        description = job.get("descriptionPlain", "") or ""
+        raw_desc = (job.get("descriptionPlain", "") or "").strip()
+        description = raw_desc if include_content else raw_desc[:1600]
         canonical_url = job.get("jobUrl", "")
         apply_url = job.get("applyUrl") or canonical_url
 

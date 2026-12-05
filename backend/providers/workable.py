@@ -59,6 +59,7 @@ def _format_location(job: dict) -> str:
 async def fetch_jobs(
     account_slug: str,
     client: httpx.AsyncClient | None = None,
+    include_content: bool = True,
 ) -> list[JobPosting]:
     """Fetch open job postings from a Workable account board.
 
@@ -111,7 +112,8 @@ async def fetch_jobs(
             continue
 
         apply_url = str(job.get("application_url") or canonical_url).strip()
-        description = _strip_html(str(job.get("description", "") or ""))
+        raw_desc = _strip_html(str(job.get("description", "") or ""))
+        description = raw_desc if include_content else raw_desc[:1600]
         posted_at = str(job.get("published_on") or job.get("created_at") or "").strip()
 
         results.append(

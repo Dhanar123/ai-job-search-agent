@@ -121,7 +121,7 @@ export async function runStreamingJobSearch(
           }
           if (!pollRes.ok) {
             transientErrors += 1;
-            if (transientErrors >= 5) {
+            if (transientErrors >= 8) {
               throw new Error(await parseErrorDetail(pollRes));
             }
             return;
@@ -139,16 +139,16 @@ export async function runStreamingJobSearch(
             return;
           }
           transientErrors += 1;
-          if (transientErrors < 5 && !settled) {
+          if (transientErrors < 8 && !settled) {
             return;
           }
           if (!settled) {
             settled = true;
             cleanup();
-            reject(err instanceof Error ? err : new Error('Search connection interrupted.'));
+            reject(err instanceof Error ? err.message ? err : new Error('Search connection interrupted.') : new Error('Search connection interrupted.'));
           }
         }
-      }, 1100);
+      }, 1200);
     };
 
     eventSource.onerror = () => {

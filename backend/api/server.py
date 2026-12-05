@@ -195,7 +195,7 @@ async def _run_pipeline(
         }
 
     _emit(2, f"Filtering {len(discovered_jobs):,} postings by role, location, salary & experience…", 0.35)
-    filtered_jobs = filter_jobs(discovered_jobs, criteria)
+    filtered_jobs = await asyncio.to_thread(filter_jobs, discovered_jobs, criteria)
     del discovered_jobs
     eligible_filtered = [j for j in filtered_jobs if j.is_eligible]
     del filtered_jobs
@@ -211,7 +211,7 @@ async def _run_pipeline(
             "model": selected_model,
         }
 
-    shortlist = balance_jobs_by_company(eligible_filtered, req.max_eval_jobs)
+    shortlist = await asyncio.to_thread(balance_jobs_by_company, eligible_filtered, req.max_eval_jobs)
     del eligible_filtered
     gc.collect()
     stats["shortlisted"] = len(shortlist)

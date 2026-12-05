@@ -267,7 +267,9 @@ async def scan_all_providers(
     jobs: list[JobPosting] = []
     errors: list[dict[str, str]] = []
 
-    for prov, ident, post_list, err in outcomes:
+    for idx in range(len(outcomes)):
+        prov, ident, post_list, err = outcomes[idx]
+        outcomes[idx] = None
         if err:
             errors.append({"provider": prov, "identifier": ident, "error": err})
             continue
@@ -281,6 +283,8 @@ async def scan_all_providers(
                     jobs.append(JobPosting.model_validate(item))
                 except Exception as exc:
                     logger.warning("Skipping invalid job from %s [%s]: %s", prov, ident, exc)
+
+    del outcomes
 
     logger.info(
         "Scan complete: %d job(s) from %d source(s), %d error(s).",

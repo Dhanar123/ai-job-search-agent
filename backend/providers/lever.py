@@ -29,6 +29,7 @@ def _strip_html(raw_html: str) -> str:
 async def fetch_jobs(
     company_slug: str,
     client: httpx.AsyncClient | None = None,
+    include_content: bool = True,
 ) -> list[JobPosting]:
     """Fetch open job postings from a Lever board.
 
@@ -102,21 +103,25 @@ async def fetch_jobs(
         title = post.get("text") or post.get("title", "")
         location = categories.get("location", "")
 
-        # Compose description from available sections
+        # Compose description cleanly; skip heavy HTML lists during broad lightweight scans
         desc_parts: list[str] = []
         for field in ("descriptionPlain", "additionalPlain"):
             part = post.get(field, "")
             if part and part.strip():
                 desc_parts.append(part.strip())
 
-        # Lists (requirements, responsibilities, benefits, etc.)
-        for lst in post.get("lists", []):
-            header = lst.get("text", "")
-            content = lst.get("content", "")
-            if header:
-                desc_parts.append(header)
-            if content:
-                desc_parts.append(_strip_html(content))
+        if include_content:
+            for lst in post.get("lists", []):
+                header = lst.get("text", "")
+                content = lst.get("content", "")
+                if header:
+                    desc_parts.append(header)
+                if content:
+                    desc_parts.append(_strip_html(content))
+
+        description_text = "\n\n".join(desc_parts)
+        if not include_content and len(description_text) > 1600:
+            description_text = description_text[:1600]
 
         canonical_url = post.get("hostedUrl", "")
         apply_url = post.get("applyUrl") or canonical_url
@@ -132,7 +137,7 @@ async def fetch_jobs(
                 location=str(location).strip(),
                 url=str(canonical_url).strip(),
                 apply_url=str(apply_url).strip(),
-                description="\n\n".join(desc_parts),
+                description=description_text,
                 posted_at=posted_at_str,
                 source="lever",
             )
