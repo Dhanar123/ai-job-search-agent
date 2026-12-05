@@ -6,6 +6,11 @@ import os
 from typing import Any
 
 
+def _clean_secret(val: str) -> str:
+    """Trim whitespace and accidental surrounding quotes on env secret strings."""
+    return val.strip().strip('"').strip("'").strip()
+
+
 def _get_setting(key: str, default: str = "") -> str:
     """Retrieve setting from os.environ or streamlit.secrets if available."""
     val = os.getenv(key, "")
@@ -64,20 +69,20 @@ class AlumniConfig:
         except ValueError:
             self.max_api_calls = 60
 
-        explicit_provider = (
+        explicit_provider = _clean_secret(
             search_provider
             or _get_setting("SEARCH_PROVIDER", "")
             or _get_setting("ALUMNI_SEARCH_PROVIDER", "")
-        ).strip().lower()
+        ).lower()
 
-        self.serper_api_key = (
+        self.serper_api_key = _clean_secret(
             serper_api_key
             or _get_setting("SERPER_API_KEY", "")
             or _get_setting("SERP_API_KEY", "")
             or _get_setting("SERPAPI_API_KEY", "")
-        ).strip()
-        self.brave_api_key = _get_setting("BRAVE_API_KEY", "").strip()
-        self.tavily_api_key = _get_setting("TAVILY_API_KEY", "").strip()
+        )
+        self.brave_api_key = _clean_secret(_get_setting("BRAVE_API_KEY", ""))
+        self.tavily_api_key = _clean_secret(_get_setting("TAVILY_API_KEY", ""))
 
         if explicit_provider:
             self.search_provider = explicit_provider

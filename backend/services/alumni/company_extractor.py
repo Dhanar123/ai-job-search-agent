@@ -188,10 +188,13 @@ def extract_companies(job_results: Iterable[Any]) -> list[CompanyRecord]:
         items = getattr(job_results, "active_results")
 
     for item in items:
-        # Extract job posting object/dict
-        job_obj = item
-        if hasattr(item, "job"):
+        # Extract nested job posting object/dict (handles both Pydantic ValidatedJobResult and JSON dicts)
+        if isinstance(item, dict) and item.get("job") is not None:
+            job_obj = item["job"]
+        elif hasattr(item, "job") and getattr(item, "job") is not None:
             job_obj = getattr(item, "job")
+        else:
+            job_obj = item
 
         raw_name = ""
         url = ""

@@ -253,6 +253,12 @@ export const App: React.FC = () => {
     try {
       const report = await searchVerifiedAlumni(searchPayload.report.active_results, companyName);
       setAlumniReport((prev) => mergeAlumniReports(prev, report));
+      const failed = report.company_results.find((r) => r.status === 'search_failed');
+      if (failed) {
+        setAlumniError(failed.message || `Alumni search failed for ${companyName}.`);
+      } else if (report.companies_evaluated === 0) {
+        setAlumniError(`Could not extract company details for ${companyName}.`);
+      }
     } catch (err) {
       setAlumniError(
         err instanceof Error ? err.message : `Failed to verify GCT alumni for ${companyName}.`,
@@ -269,6 +275,12 @@ export const App: React.FC = () => {
     try {
       const report = await searchVerifiedAlumni(searchPayload.report.active_results, null);
       setAlumniReport((prev) => mergeAlumniReports(prev, report));
+      const failed = report.company_results.find((r) => r.status === 'search_failed');
+      if (failed && report.total_verified === 0) {
+        setAlumniError(failed.message || 'Search API request failed for alumni discovery.');
+      } else if (report.companies_evaluated === 0) {
+        setAlumniError('No valid company names were extracted from the matched jobs.');
+      }
     } catch (err) {
       setAlumniError(err instanceof Error ? err.message : 'Batch GCT alumni discovery failed.');
     } finally {
@@ -358,12 +370,6 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {alumniError && (
-        <div className="alert-banner warning" style={{ marginBottom: 18 }}>
-          <span>{alumniError}</span>
-        </div>
-      )}
-
       {/* Bottom Wireframe Band: JOBS WITH RANKINGS AND ALUMNI in 3-Column Card Grid */}
       <section className="results-section" aria-label="Jobs With Rankings and Alumni">
         <div className="results-section-header">
@@ -381,6 +387,12 @@ export const App: React.FC = () => {
             </span>
           )}
         </div>
+
+        {alumniError && (
+          <div className="alert-banner warning" style={{ marginBottom: 14 }}>
+            <span>{alumniError}</span>
+          </div>
+        )}
 
         <ResultsToolbar
           stats={searchPayload?.stats ?? null}

@@ -219,3 +219,32 @@ def test_alumni_search_and_csv_export(monkeypatch) -> None:
     assert "text/csv" in csv_resp.headers["content-type"]
     assert "Priya Nair" in csv_resp.text
     assert "Stripe" in csv_resp.text
+
+
+def test_company_extractor_unwraps_serialized_validated_job_dicts() -> None:
+    from services.alumni.company_extractor import extract_companies
+
+    extracted = extract_companies(
+        [
+            {
+                "job": {
+                    "title": "Software Engineer",
+                    "company": "Stripe",
+                    "url": "https://stripe.com/jobs/123",
+                    "source": "greenhouse",
+                },
+                "score": 88.0,
+            },
+            {
+                "job": {
+                    "title": "AI Engineer",
+                    "company": "Anthropic",
+                    "url": "https://job-boards.greenhouse.io/anthropic/jobs/456",
+                    "source": "greenhouse",
+                },
+                "score": 92.0,
+            },
+        ]
+    )
+    names = {c.original_name for c in extracted}
+    assert names == {"Stripe", "Anthropic"}
