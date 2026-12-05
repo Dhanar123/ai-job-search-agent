@@ -71,13 +71,18 @@ The Verified Alumni Finder searches public web directories (such as public Linke
 - **Uncertainty Preservation**: If a candidate only has education evidence but not current employment (or vice versa), they are categorized as rejected / unverified and omitted from the alumni list.
 ---
 ## Architecture Diagram
-MAIN ARCHITECTURE:
+##MAIN ARCHITECTURE:
+
 <img width="1149" height="592" alt="Screenshot 2026-12-01 220546" src="https://github.com/user-attachments/assets/f93af6bf-3554-4ea4-a2cd-2ca4e92f8116" />
 
-GCT ALUMNI FEATURE:
+##GCT ALUMNI FEATURE:
+
 <img width="1100" height="518" alt="GCT ALUMNI FEATURE" src="https://github.com/user-attachments/assets/78319f9c-2caa-4f28-9910-9113ae92eb6b" />
 
-
+---
+## LIVE LINK: 
+https://ai-job-search-agent-5n1z.onrender.com/
+Deployed using Render
 ---
 
 ## 🚀 Quick Start
