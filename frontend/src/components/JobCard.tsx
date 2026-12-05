@@ -202,12 +202,12 @@ export const JobCard: React.FC<JobCardProps> = ({
                   type="button"
                   className="btn btn-outline btn-sm"
                   style={{ padding: '3px 9px', fontSize: 11.5 }}
-                  disabled={isSearchingCompany || !alumniConfigured}
+                  disabled={isSearchingCompany}
                   onClick={() => onSearchCompanyAlumni(job.company)}
                   title={
                     alumniConfigured
                       ? `Search verified GCT alumni working at ${job.company}`
-                      : 'Alumni search API key is not configured on backend'
+                      : `Search verified GCT alumni at ${job.company} (requires SERPER_API_KEY / TAVILY_API_KEY / BRAVE_API_KEY on backend)`
                   }
                 >
                   {isSearchingCompany ? (

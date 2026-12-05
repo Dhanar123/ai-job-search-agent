@@ -225,6 +225,7 @@ export const App: React.FC = () => {
       );
       setSearchPayload(payload);
       setAlumniReport(null);
+      fetchHealth().then(setHealth).catch(() => {});
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setSearchError('Search was cancelled.');

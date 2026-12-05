@@ -169,14 +169,13 @@ export const ResultsToolbar: React.FC<ResultsToolbarProps> = ({
               className="btn btn-primary btn-sm"
               disabled={
                 isBatchSearchingAlumni ||
-                !alumniConfigured ||
                 report.active_results.length === 0
               }
               onClick={onBatchFindAlumni}
               title={
                 alumniConfigured
                   ? 'Find verified GCT alumni across all matched companies'
-                  : 'Alumni search API key not configured on backend'
+                  : 'Find verified GCT alumni (requires SERPER_API_KEY / TAVILY_API_KEY / BRAVE_API_KEY on backend)'
               }
             >
               {isBatchSearchingAlumni ? (
