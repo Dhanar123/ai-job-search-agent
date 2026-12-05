@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import io
 import json
 import logging
 import os
 import pathlib
 import sys
+import time
 import uuid
 from typing import Any
 
@@ -171,7 +173,16 @@ async def _run_pipeline(
     )
 
     _emit(1, f"Scanning {len(sources)} company portals across ATS platforms & RSS feeds…", 0.12)
-    discovered_jobs, scan_errors = await scan_all_providers(ScanConfig(sources=sources))
+    scan_cfg = ScanConfig(sources=sources, include_content=False)
+    if progress_cb is not None:
+        def _on_scan_tick(done: int, total: int) -> None:
+            frac = 0.12 + 0.21 * (done / max(total, 1))
+            _emit(1, f"Scanning company portals ({done}/{total} completed)…", min(0.33, frac))
+
+        discovered_jobs, scan_errors = await scan_all_providers(scan_cfg, progress_cb=_on_scan_tick)
+    else:
+        discovered_jobs, scan_errors = await scan_all_providers(scan_cfg)
+
     stats["discovered"] = len(discovered_jobs)
 
     if not discovered_jobs:
@@ -185,10 +196,13 @@ async def _run_pipeline(
 
     _emit(2, f"Filtering {len(discovered_jobs):,} postings by role, location, salary & experience…", 0.35)
     filtered_jobs = filter_jobs(discovered_jobs, criteria)
+    del discovered_jobs
     eligible_filtered = [j for j in filtered_jobs if j.is_eligible]
+    del filtered_jobs
     stats["filtered"] = len(eligible_filtered)
 
     if not eligible_filtered:
+        gc.collect()
         empty_report = ValidationReport()
         return {
             "report": empty_report.model_dump(mode="json"),
@@ -198,6 +212,8 @@ async def _run_pipeline(
         }
 
     shortlist = balance_jobs_by_company(eligible_filtered, req.max_eval_jobs)
+    del eligible_filtered
+    gc.collect()
     stats["shortlisted"] = len(shortlist)
 
     _emit(3, f"Fetching full job descriptions for {len(shortlist)} balanced matches…", 0.52)
@@ -269,7 +285,7 @@ async def parse_resume_endpoint(file: UploadFile = File(...)) -> dict[str, Any]:
     try:
         resume_text = parse_resume(file_bytes, file.filename)
         _, model_name = _resolve_model()
-        profile = build_candidate_profile(resume_text, model=model_name)
+        profile = await asyncio.to_thread(build_candidate_profile, resume_text, model=model_name)
         return {
             "filename": file.filename,
             "resume_text_length": len(resume_text),
@@ -293,9 +309,9 @@ async def search_jobs_sync(req: SearchPreferencesRequest) -> dict[str, Any]:
 @app.post("/api/jobs/search/start")
 async def start_search_task(req: SearchPreferencesRequest) -> dict[str, str]:
     """Start an asynchronous job search task and return its task_id for streaming/polling."""
-    if len(_SEARCH_TASKS) > 25:
+    if len(_SEARCH_TASKS) > 6:
         finished = [tid for tid, st in _SEARCH_TASKS.items() if st.get("status") in ("completed", "failed")]
-        for tid in finished[:-10]:
+        for tid in finished[:-2]:
             _SEARCH_TASKS.pop(tid, None)
     task_id = uuid.uuid4().hex
     task_state: dict[str, Any] = {
@@ -350,6 +366,7 @@ async def stream_search_task(task_id: str) -> StreamingResponse:
 
     async def _event_generator():
         last_sent = ""
+        last_heartbeat = time.monotonic()
         while True:
             state = _SEARCH_TASKS.get(task_id)
             if state is None:
@@ -364,14 +381,23 @@ async def stream_search_task(task_id: str) -> StreamingResponse:
                 "result": state["result"] if state["status"] == "completed" else None,
             }
             encoded = json.dumps(payload)
+            now = time.monotonic()
             if encoded != last_sent:
                 yield f"data: {encoded}\n\n"
                 last_sent = encoded
+                last_heartbeat = now
+            elif now - last_heartbeat >= 3.5:
+                yield ": keepalive\n\n"
+                last_heartbeat = now
             if state["status"] in ("completed", "failed"):
                 break
             await asyncio.sleep(0.35)
 
-    return StreamingResponse(_event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/alumni/search")

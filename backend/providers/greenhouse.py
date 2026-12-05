@@ -28,6 +28,7 @@ def _strip_html(raw_html: str) -> str:
 async def fetch_jobs(
     board_token: str,
     client: httpx.AsyncClient | None = None,
+    include_content: bool = True,
 ) -> list[JobPosting]:
     """Fetch open job postings from a Greenhouse board.
 
@@ -55,6 +56,16 @@ async def fetch_jobs(
     headers = {"User-Agent": "JobSearchAgent/1.0 (Public Board Reader)"}
 
     async def _get_board(http_client: httpx.AsyncClient) -> httpx.Response:
+        if not include_content:
+            r = await http_client.get(
+                url,
+                params={"content": "false"},
+                headers=headers,
+                timeout=12.0,
+            )
+            r.raise_for_status()
+            return r
+
         try:
             r = await http_client.get(
                 url,

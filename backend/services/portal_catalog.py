@@ -90,14 +90,27 @@ def load_employer_directory() -> tuple[CompanyPortal, ...]:
 
 
 @lru_cache(maxsize=1)
+def _build_curated_name_lookup() -> dict[tuple[str, str], str]:
+    """Build lightweight (ats, board_lower) -> display name map for curated portals."""
+    lookup: dict[tuple[str, str], str] = {}
+    for p in load_curated_portals():
+        lookup[(p.ats.lower(), p.board.lower())] = p.name
+    return lookup
+
+
+@lru_cache(maxsize=1)
 def _build_name_lookup() -> dict[tuple[str, str], str]:
     """Build (ats, board_lower) -> friendly display name lookup map."""
     lookup: dict[tuple[str, str], str] = {}
-    for p in load_employer_directory():
-        lookup[(p.ats.lower(), p.board.lower())] = p.name
-    # Curated portals take precedence for display names
-    for p in load_curated_portals():
-        lookup[(p.ats.lower(), p.board.lower())] = p.name
+    if _DIRECTORY_PATH.exists():
+        try:
+            with gzip.open(_DIRECTORY_PATH, "rt", encoding="utf-8") as gz:
+                rows = json.load(gz)
+            for row in rows:
+                lookup[(str(row["a"]).lower(), str(row["b"]).lower())] = str(row["n"])
+        except Exception as exc:
+            logger.error("Failed to build directory name lookup: %s", exc)
+    lookup.update(_build_curated_name_lookup())
     return lookup
 
 
@@ -106,8 +119,12 @@ def resolve_company_display_name(ats: str, board: str) -> str:
     clean_board = board.strip()
     if clean_board.lower().startswith("eu:"):
         clean_board = clean_board[3:].strip()
+    key = (ats.strip().lower(), clean_board.lower())
+    curated_lookup = _build_curated_name_lookup()
+    if key in curated_lookup:
+        return curated_lookup[key]
     lookup = _build_name_lookup()
-    return lookup.get((ats.strip().lower(), clean_board.lower()), clean_board)
+    return lookup.get(key, clean_board)
 
 
 def get_pack_names() -> list[str]:
@@ -146,14 +163,29 @@ def get_abstracted_portal_entries() -> list[CompanyPortal]:
     return entries
 
 
+@lru_cache(maxsize=1)
+def _get_directory_stats() -> tuple[int, frozenset[str]]:
+    """Return directory company count and platform set without retaining Pydantic models."""
+    if not _DIRECTORY_PATH.exists():
+        return 0, frozenset()
+    try:
+        with gzip.open(_DIRECTORY_PATH, "rt", encoding="utf-8") as gz:
+            rows = json.load(gz)
+        platforms = frozenset(str(row.get("a", "")).strip() for row in rows if row.get("a"))
+        return len(rows), platforms
+    except Exception as exc:
+        logger.error("Failed to count employer directory entries: %s", exc)
+        return 0, frozenset()
+
+
 def get_portal_abstraction_summary() -> dict[str, int]:
     """Return counts of curated companies, total directory companies, and platforms."""
     curated = load_curated_portals()
-    directory = load_employer_directory()
-    platforms = {p.ats for p in curated} | {p.ats for p in directory}
+    dir_count, dir_platforms = _get_directory_stats()
+    platforms = {p.ats for p in curated} | set(dir_platforms)
     return {
         "curated_companies": len(curated),
-        "directory_companies": len(directory),
+        "directory_companies": dir_count,
         "platforms": len(platforms),
     }
 

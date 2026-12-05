@@ -112,22 +112,43 @@ export async function runStreamingJobSearch(
 
     const startPollingFallback = () => {
       if (pollTimer !== null || settled) return;
+      let transientErrors = 0;
       pollTimer = window.setInterval(async () => {
         try {
           const pollRes = await fetch(apiUrl(`/api/jobs/search/${task_id}`), { signal });
-          if (!pollRes.ok) {
+          if (pollRes.status === 404) {
             throw new Error(await parseErrorDetail(pollRes));
           }
+          if (!pollRes.ok) {
+            transientErrors += 1;
+            if (transientErrors >= 5) {
+              throw new Error(await parseErrorDetail(pollRes));
+            }
+            return;
+          }
+          transientErrors = 0;
           const state = (await pollRes.json()) as SearchStreamEvent;
           handleEventPayload(state);
         } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(err);
+            }
+            return;
+          }
+          transientErrors += 1;
+          if (transientErrors < 5 && !settled) {
+            return;
+          }
           if (!settled) {
             settled = true;
             cleanup();
             reject(err instanceof Error ? err : new Error('Search connection interrupted.'));
           }
         }
-      }, 900);
+      }, 1100);
     };
 
     eventSource.onerror = () => {

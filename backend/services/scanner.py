@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 from typing import Any, Callable, Coroutine
 
 import httpx
@@ -58,6 +59,7 @@ class ScanConfig(BaseModel):
     keywords: list[str] = Field(default_factory=list)
     location: str = ""
     remote_only: bool = False
+    include_content: bool = True
 
 
 # ── Provider dispatch ───────────────────────────────────────────────
@@ -76,8 +78,8 @@ _PROVIDER_MAP: dict[
     "google_jobs": google_jobs.fetch_jobs,
 }
 
-_MAX_CONCURRENT_SCANS = 20
-_PROVIDER_CALL_TIMEOUT = 35.0
+_MAX_CONCURRENT_SCANS = max(4, int(os.getenv("SCAN_CONCURRENCY", "10")))
+_PROVIDER_CALL_TIMEOUT = 15.0
 
 
 def get_abstracted_scan_sources(include_rss: bool = True) -> list[ProviderConfig]:
@@ -132,16 +134,19 @@ async def _invoke_provider(
     fetch_fn: Callable[..., Coroutine[Any, Any, list[JobPosting]]],
     identifier: str,
     client: httpx.AsyncClient | None = None,
+    include_content: bool = True,
 ) -> list[JobPosting]:
-    """Call fetch_fn with shared HTTP client if its signature accepts it."""
-    if client is not None:
-        try:
-            params = inspect.signature(fetch_fn).parameters
-            if "client" in params:
-                return await fetch_fn(identifier, client=client)
-        except Exception:
-            pass
-    return await fetch_fn(identifier)
+    """Call fetch_fn with shared HTTP client / include_content if accepted."""
+    kwargs: dict[str, Any] = {}
+    try:
+        params = inspect.signature(fetch_fn).parameters
+        if client is not None and "client" in params:
+            kwargs["client"] = client
+        if "include_content" in params:
+            kwargs["include_content"] = include_content
+    except Exception:
+        pass
+    return await fetch_fn(identifier, **kwargs)
 
 
 async def _run_provider(
@@ -149,6 +154,7 @@ async def _run_provider(
     identifier: str,
     semaphore: asyncio.Semaphore | None = None,
     client: httpx.AsyncClient | None = None,
+    include_content: bool = True,
 ) -> tuple[str, str, list[JobPosting], str | None]:
     """Run a single provider safely and return (provider, identifier, results, error).
 
@@ -163,12 +169,22 @@ async def _run_provider(
         if semaphore is not None:
             async with semaphore:
                 results = await asyncio.wait_for(
-                    _invoke_provider(fetch_fn, identifier, client=client),
+                    _invoke_provider(
+                        fetch_fn,
+                        identifier,
+                        client=client,
+                        include_content=include_content,
+                    ),
                     timeout=_PROVIDER_CALL_TIMEOUT,
                 )
         else:
             results = await asyncio.wait_for(
-                _invoke_provider(fetch_fn, identifier, client=client),
+                _invoke_provider(
+                    fetch_fn,
+                    identifier,
+                    client=client,
+                    include_content=include_content,
+                ),
                 timeout=_PROVIDER_CALL_TIMEOUT,
             )
         return provider_name, identifier, results, None
@@ -182,6 +198,7 @@ async def _run_provider(
 
 async def scan_all_providers(
     config: ScanConfig,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> tuple[list[JobPosting], list[dict[str, str]]]:
     """Run job scans across all configured providers and aggregate results.
 
@@ -191,6 +208,7 @@ async def scan_all_providers(
 
     Args:
         config: A ``ScanConfig`` containing the list of sources to scan.
+        progress_cb: Optional ``(completed, total)`` progress callback.
 
     Returns:
         A 2-tuple of:
@@ -202,8 +220,8 @@ async def scan_all_providers(
         return [], []
 
     semaphore = asyncio.Semaphore(_MAX_CONCURRENT_SCANS)
-    limits = httpx.Limits(max_connections=35, max_keepalive_connections=20)
-    timeout = httpx.Timeout(25.0, connect=10.0)
+    limits = httpx.Limits(max_connections=16, max_keepalive_connections=10)
+    timeout = httpx.Timeout(12.0, connect=8.0)
     try:
         transport = httpx.AsyncHTTPTransport(
             local_address="0.0.0.0",
@@ -222,16 +240,28 @@ async def scan_all_providers(
             trust_env=False,
         )
 
+    total_sources = len(config.sources)
+    completed = 0
+
+    async def _run_with_progress(src: ProviderConfig, shared_client: httpx.AsyncClient):
+        nonlocal completed
+        outcome = await _run_provider(
+            src.provider,
+            src.identifier,
+            semaphore=semaphore,
+            client=shared_client,
+            include_content=config.include_content,
+        )
+        completed += 1
+        if progress_cb and (completed % 15 == 0 or completed == total_sources):
+            try:
+                progress_cb(completed, total_sources)
+            except Exception:
+                pass
+        return outcome
+
     async with client_ctx as shared_client:
-        tasks = [
-            _run_provider(
-                src.provider,
-                src.identifier,
-                semaphore=semaphore,
-                client=shared_client,
-            )
-            for src in config.sources
-        ]
+        tasks = [_run_with_progress(src, shared_client) for src in config.sources]
         outcomes = await asyncio.gather(*tasks)
 
     jobs: list[JobPosting] = []
