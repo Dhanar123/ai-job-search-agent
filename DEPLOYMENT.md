@@ -1,110 +1,108 @@
-# Deployment Guide: Streamlit Community Cloud
+# Deployment & CI/CD Guide (`DEPLOYMENT` Branch)
 
-This guide explains how to deploy the **AI Job Search Agent** to **Streamlit Community Cloud** (free hosting for Streamlit applications) and how to run a clean installation locally.
-
----
-
-## 1. Prerequisites
-
-1. A **GitHub account** with this repository pushed to your personal account or organization.
-2. A free **Groq API Key** from [console.groq.com](https://console.groq.com/keys).
-   *(Optional: An OpenAI API key from [platform.openai.com](https://platform.openai.com) as an alternative).*
+This repository is organized into independent **backend** and **frontend** workspaces ready for CI/CD automation, Docker Compose, or separate cloud hosting.
 
 ---
 
-## 2. Required Environment Variables & Secrets
+## 1. Project Structure
 
-Streamlit Community Cloud manages environment variables and sensitive keys through its **Secrets Management** console (`st.secrets`).
-
-| Variable Name | Required | Default Value | Description |
-| :--- | :---: | :---: | :--- |
-| `GROQ_API_KEY` | **Yes** | *None* | Your Groq API key (starts with `gsk_...`) |
-| `GROQ_MODEL` | No | `qwen/qwen3.8-27b` | High-limit LLM model used for resume extraction and qualification evaluation |
-| `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Groq OpenAI-compatible endpoint |
-| `SERPER_API_KEY` | **Yes** (for Alumni) | *None* | Your Serper Google Search API key from serper.dev for Verified Alumni Search |
-| `SEARCH_PROVIDER` | No | `serper` | Search provider (`serper`, `brave`, or `tavily`) |
-| `ALUMNI_COLLEGE_NAME` | No | `Government College of Technology` | Primary college name for verification |
-| `ALUMNI_COLLEGE_ALIASES` | No | `GCT` | Accepted comma-separated college aliases |
-| `OPENAI_API_KEY` | No | *None* | Optional fallback if using OpenAI |
-| `OPENAI_MODEL` | No | `gpt-4o-mini` | Optional model name for OpenAI |
-
----
-
-## 3. Step-by-Step Deployment Instructions
-
-### Step 1: Push Project to GitHub
-Ensure all code and configuration files are committed and pushed to your GitHub repository:
-```bash
-git add .
-git commit -m "Deploy: Prepare AI Job Search Agent for Streamlit Cloud"
-git push origin main
+```text
+ai-job-search-agent/
+├── .github/workflows/ci-cd.yml   # GitHub Actions: pytest, health checks, tsc/vite build, Docker build
+├── backend/
+│   ├── api/server.py             # FastAPI backend & SSE job streaming API (/health, /api/health)
+│   ├── data/                     # Portal catalogs & employer directories
+│   ├── providers/                # Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Gem, RSS
+│   ├── services/                 # Resume parsing, filtering, matching, validation & GCT alumni pipeline
+│   ├── tests/                    # Backend pytest suite (API, portals, filtering, matching, alumni)
+│   ├── requirements.txt          # Backend production Python dependencies
+│   ├── requirements-dev.txt      # Includes pytest & pytest-asyncio for CI
+│   └── Dockerfile                # FastAPI + Uvicorn container image with HEALTHCHECK
+├── frontend/
+│   ├── src/                      # React 18 + TypeScript + Vite UI
+│   ├── package.json              # React dependencies & build scripts
+│   ├── nginx.conf                # Nginx static SPA server + /api/ & SSE reverse proxy
+│   └── Dockerfile                # Multi-stage Node 20 -> Nginx Alpine container image
+├── docker-compose.yml            # Full-stack Docker setup with backend health dependency
+└── .env.example                  # Shared environment variable template
 ```
 
-### Step 2: Sign In to Streamlit Community Cloud
-1. Navigate to [share.streamlit.io](https://share.streamlit.io).
-2. Sign in with your GitHub account.
+---
 
-### Step 3: Create a New App
-1. Click **"New app"** (or **"Create app"**).
-2. Choose **"I already have an app"**.
-3. Fill in the deployment details:
-   - **Repository**: `your-github-username/ai-job-search-agent`
-   - **Branch**: `main`
-   - **Main file path**: `app.py`
-   - **App URL**: Choose a custom subdomain (e.g. `my-ai-job-agent.streamlit.app`) or use default.
+## 2. Backend Health Check Endpoints
 
-### Step 4: Configure Secrets
-1. Before or immediately after launching, click **"Advanced settings"** (or navigate to **App settings ⚙️ → Secrets**).
-2. In the Secrets editor, paste your configuration (see `.streamlit/secrets.toml.example`):
-   ```toml
-   GROQ_API_KEY = "gsk_your_actual_groq_api_key_here"
-   GROQ_MODEL = "qwen/qwen3.8-27b"
+The FastAPI backend (`backend/api/server.py`) exposes two non-blocking readiness endpoints suitable for Docker `HEALTHCHECK`, Kubernetes probes, Render, Railway, and GitHub Actions smoke tests:
 
-   # Alumni Finder
-   SEARCH_PROVIDER = "serper"
-   SERPER_API_KEY = "your_serper_api_key_here"
-   ```
-3. Click **"Save"**.
+- `GET /health`
+- `GET /api/health`
 
-### Step 5: Deploy & Verify
-1. Click **"Deploy!"**.
-2. Streamlit Cloud will install dependencies from `requirements.txt`, launch `app.py`, and render the user interface.
-3. Once running, verify:
-   - Sidebar displays **"⚡ Groq AI Active"**.
-   - Resume upload extracts text and builds candidate profile.
-   - Job search scans live public providers (Greenhouse, Lever, Ashby, RSS).
-   - "Apply" button opens the official job board application link in a new browser tab without auto-submitting.
+Sample `200 OK` JSON payload:
+```json
+{
+  "status": "ok",
+  "service": "ai-job-search-agent-backend",
+  "version": "2.0.0",
+  "ai_provider": "Groq",
+  "ai_model": "qwen/qwen3.8-27b",
+  "ai_configured": true,
+  "search_provider": "serper",
+  "alumni_configured": true,
+  "portals_active": 180,
+  "portal_summary": {
+    "curated_companies": 178,
+    "directory_companies": 20390,
+    "platforms": 6
+  }
+}
+```
 
 ---
 
-## 4. Local Clean Installation Verification
+## 3. Environment Variables
 
-To test the application from a clean local environment:
+| Variable | Required | Default | Description |
+| :--- | :---: | :--- | :--- |
+| `GROQ_API_KEY` | Recommended | *None* | Groq API key for resume extraction, AI matching & alumni verification |
+| `GROQ_MODEL` | No | `qwen/qwen3.8-27b` | Groq chat model ID |
+| `OPENAI_API_KEY` | Optional | *None* | Alternative LLM provider key |
+| `SERPER_API_KEY` | For Alumni | *None* | Serper search API key for verified GCT alumni discovery |
+| `SEARCH_PROVIDER` | No | `serper` | `serper`, `brave`, or `tavily` |
+| `CORS_ALLOW_ORIGINS` | No | `*` | Comma-separated allowed origins for split frontend hosting |
+| `VITE_API_BASE_URL` | Split Deploy | `""` | Backend URL used at build time when frontend is hosted on another domain |
 
+---
+
+## 4. Running Locally
+
+### Option A: Docker Compose (Recommended Full Stack)
 ```bash
-# 1. Create a fresh virtual environment
-python -m venv .venv
-
-# 2. Activate virtual environment
-# Windows:
-.venv\Scripts\activate
-# macOS / Linux:
-source .venv/bin/activate
-
-# 3. Install dependencies
-pip install --upgrade pip
-pip install -r requirements.txt
-
-# 4. Check for dependency conflicts
-python -m pip check
-
-# 5. Configure environment variables
-# Copy .env.example to .env and set your GROQ_API_KEY
 cp .env.example .env
-
-# 6. Run automated end-to-end test suite (all 9 scenarios)
-python tests/test_step9_e2e.py
-
-# 7. Start the local Streamlit application
-streamlit run app.py
+docker compose up --build
 ```
+- Frontend UI: `http://localhost:8080`
+- Backend API & Swagger Docs: `http://localhost:8000/docs`
+- Health Check: `http://localhost:8000/health` and `http://localhost:8000/api/health`
+
+### Option B: Separate Terminals (Development)
+1. **Backend**:
+   ```bash
+   cd backend
+   python -m venv .venv
+   # Windows: .venv\Scripts\activate | Unix: source .venv/bin/activate
+   pip install -r requirements-dev.txt
+   uvicorn api.server:app --reload --port 8000
+   ```
+2. **Frontend**:
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+   Open `http://localhost:5173`.
+
+### Option C: Single-Process FastAPI Serving Built Frontend
+```bash
+cd frontend && npm ci && npm run build
+cd ../backend && uvicorn api.server:app --host 0.0.0.0 --port 8000
+```
+Open `http://127.0.0.1:8000`.

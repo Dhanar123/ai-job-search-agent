@@ -1,0 +1,491 @@
+"""FastAPI backend exposing resume parsing, job search pipeline, and GCT alumni discovery."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import logging
+import os
+import pathlib
+import sys
+import uuid
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+_ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+_REPO_DIR = _ROOT_DIR.parent
+load_dotenv(_REPO_DIR / ".env")
+load_dotenv(_ROOT_DIR / ".env")
+if str(_ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(_ROOT_DIR))
+
+from services.alumni.config import AlumniConfig
+from services.alumni.pipeline import run_alumni_pipeline
+from services.alumni.schemas import AlumniPipelineReport
+from services.candidate_profile import (
+    CandidateProfile,
+    Experience,
+    Preferences,
+    ProfileExtractionError,
+    build_candidate_profile,
+)
+from services.description_extractor import enrich_jobs_with_descriptions
+from services.filtering import (
+    FilterCriteria,
+    balance_jobs_by_company,
+    filter_jobs,
+)
+from services.matching import rank_jobs
+from services.portal_catalog import get_portal_abstraction_summary
+from services.resume_parser import ResumeParseError, parse_resume
+from services.scanner import ScanConfig, get_abstracted_scan_sources, scan_all_providers
+from services.validation import ValidationReport, validate_and_rank_results
+
+logger = logging.getLogger(__name__)
+
+app = FastAPI(
+    title="AI Job Search Agent API",
+    version="2.0.0",
+    description="Backend API for multi-platform ATS discovery, AI matching, and GCT alumni finder.",
+)
+
+_cors_raw = os.getenv("CORS_ALLOW_ORIGINS", "*")
+_cors_origins = [origin.strip() for origin in _cors_raw.split(",") if origin.strip()] or ["*"]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_origins != ["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ── In-memory Task Store for Streaming Job Searches ─────────────────
+
+_SEARCH_TASKS: dict[str, dict[str, Any]] = {}
+
+
+# ── Request / Response Models ───────────────────────────────────────
+
+
+class SearchPreferencesRequest(BaseModel):
+    roles: list[str] = Field(default_factory=lambda: ["Software Engineer", "Backend", "Python", "Developer"])
+    locations: list[str] = Field(default_factory=lambda: ["India", "Bangalore", "Bengaluru", "Remote"])
+    remote_only: bool = False
+    min_salary: float = 800000.0
+    experience_level: str = "Entry"
+    experience_years: int = 1
+    max_eval_jobs: int = Field(default=21, ge=5, le=50)
+    excluded_keywords: list[str] = Field(default_factory=lambda: ["intern", "internship", "unpaid"])
+    profile: CandidateProfile | None = None
+
+
+class AlumniSearchRequest(BaseModel):
+    jobs: list[dict[str, Any]] = Field(default_factory=list)
+    company_name: str | None = None
+
+
+def _resolve_model() -> tuple[str, str]:
+    """Return (provider_name, model_name) based on configured environment keys."""
+    if os.getenv("GROQ_API_KEY", "").strip():
+        return "Groq", os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+    if os.getenv("OPENAI_API_KEY", "").strip():
+        return "OpenAI", os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    return "None", os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+
+
+def _create_fallback_profile(req: SearchPreferencesRequest) -> CandidateProfile:
+    exp_years = max(0, req.experience_years)
+    salary_str = f"₹{req.min_salary:,.0f}/yr" if req.min_salary > 0 else "Competitive"
+    return CandidateProfile(
+        name="Candidate (Manual Criteria)",
+        summary=f"Targeted roles: {', '.join(req.roles[:5])}. Preferred locations: {', '.join(req.locations[:5])}.",
+        skills=list(req.roles),
+        total_experience_years=exp_years,
+        experience=[
+            Experience(
+                title=req.roles[0] if req.roles else "Software Engineer",
+                company="Previous Role",
+                location=req.locations[0] if req.locations else "India",
+                start_date="2022",
+                end_date="Present",
+            )
+        ]
+        if exp_years > 0
+        else [],
+        preferences=Preferences(
+            preferred_roles=req.roles,
+            preferred_locations=req.locations,
+            salary_expectation=salary_str,
+            experience_level=req.experience_level,
+        ),
+    )
+
+
+async def _run_pipeline(
+    req: SearchPreferencesRequest,
+    progress_cb: Any | None = None,
+) -> dict[str, Any]:
+    """Execute the full 5-stage pipeline and return serializable results."""
+    stats: dict[str, Any] = {
+        "discovered": 0,
+        "filtered": 0,
+        "shortlisted": 0,
+        "enriched": 0,
+        "scored": 0,
+        "active_matches": 0,
+        "excluded": 0,
+    }
+
+    def _emit(step: int, message: str, fraction: float) -> None:
+        if progress_cb:
+            progress_cb({"step": step, "message": message, "progress": fraction, "stats": dict(stats)})
+
+    sources = get_abstracted_scan_sources(include_rss=True)
+    if not sources:
+        raise HTTPException(status_code=500, detail="No company portals are configured in backend catalog.")
+
+    _, selected_model = _resolve_model()
+    active_profile = req.profile or _create_fallback_profile(req)
+
+    criteria = FilterCriteria(
+        preferred_roles=[r.strip() for r in req.roles if r.strip()],
+        keywords=[r.strip() for r in req.roles if r.strip()],
+        excluded_keywords=[k.strip() for k in req.excluded_keywords if k.strip()],
+        locations=[loc.strip() for loc in req.locations if loc.strip()],
+        remote_only=req.remote_only,
+        min_salary=float(req.min_salary) if req.min_salary > 0 else None,
+        salary_currency="INR",
+        experience_level="" if req.experience_level.lower() == "any" else req.experience_level.lower(),
+        max_experience_years=req.experience_years + 4,
+        min_experience_years=max(0, req.experience_years - 2),
+    )
+
+    _emit(1, f"Scanning {len(sources)} company portals across ATS platforms & RSS feeds…", 0.12)
+    discovered_jobs, scan_errors = await scan_all_providers(ScanConfig(sources=sources))
+    stats["discovered"] = len(discovered_jobs)
+
+    if not discovered_jobs:
+        empty_report = ValidationReport()
+        return {
+            "report": empty_report.model_dump(mode="json"),
+            "stats": stats,
+            "scan_errors": scan_errors,
+            "model": selected_model,
+        }
+
+    _emit(2, f"Filtering {len(discovered_jobs):,} postings by role, location, salary & experience…", 0.35)
+    filtered_jobs = filter_jobs(discovered_jobs, criteria)
+    eligible_filtered = [j for j in filtered_jobs if j.is_eligible]
+    stats["filtered"] = len(eligible_filtered)
+
+    if not eligible_filtered:
+        empty_report = ValidationReport()
+        return {
+            "report": empty_report.model_dump(mode="json"),
+            "stats": stats,
+            "scan_errors": scan_errors,
+            "model": selected_model,
+        }
+
+    shortlist = balance_jobs_by_company(eligible_filtered, req.max_eval_jobs)
+    stats["shortlisted"] = len(shortlist)
+
+    _emit(3, f"Fetching full job descriptions for {len(shortlist)} balanced matches…", 0.52)
+    enriched_jobs = await enrich_jobs_with_descriptions(shortlist, max_concurrency=6)
+    stats["enriched"] = len(enriched_jobs)
+
+    _emit(4, f"Evaluating resume alignment for {len(enriched_jobs)} roles with AI…", 0.72)
+    scored_results = await rank_jobs(
+        active_profile,
+        enriched_jobs,
+        max_concurrency=2,
+        model=selected_model,
+    )
+    stats["scored"] = len(scored_results)
+
+    _emit(5, "Validating HTTPS application links and live vacancy status…", 0.90)
+    report = await validate_and_rank_results(scored_results, max_concurrency=6)
+    stats["active_matches"] = len(report.active_results)
+    stats["excluded"] = len(report.excluded_results)
+
+    return {
+        "report": report.model_dump(mode="json"),
+        "stats": stats,
+        "scan_errors": scan_errors,
+        "model": selected_model,
+    }
+
+
+# ── API Routes ──────────────────────────────────────────────────────
+
+
+@app.get("/health", tags=["Health"])
+@app.get("/api/health", tags=["Health"])
+def health_check() -> dict[str, Any]:
+    """Return backend readiness, configured providers, and portal counts."""
+    ai_provider, model_name = _resolve_model()
+    summary = get_portal_abstraction_summary()
+    sources = get_abstracted_scan_sources(include_rss=True)
+    alumni_cfg = AlumniConfig()
+    search_key = (
+        alumni_cfg.brave_api_key
+        if alumni_cfg.search_provider == "brave"
+        else (alumni_cfg.tavily_api_key if alumni_cfg.search_provider == "tavily" else alumni_cfg.serper_api_key)
+    )
+    return {
+        "status": "ok",
+        "service": "ai-job-search-agent-backend",
+        "version": app.version,
+        "ai_provider": ai_provider,
+        "ai_model": model_name,
+        "ai_configured": ai_provider != "None",
+        "search_provider": alumni_cfg.search_provider,
+        "alumni_configured": bool(search_key and search_key.strip()),
+        "portals_active": len(sources),
+        "portal_summary": summary,
+    }
+
+
+@app.post("/api/resume/parse")
+async def parse_resume_endpoint(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Parse an uploaded PDF resume and extract a structured CandidateProfile."""
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Please upload a valid .pdf file.")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
+
+    try:
+        resume_text = parse_resume(file_bytes, file.filename)
+        _, model_name = _resolve_model()
+        profile = build_candidate_profile(resume_text, model=model_name)
+        return {
+            "filename": file.filename,
+            "resume_text_length": len(resume_text),
+            "profile": profile.model_dump(mode="json"),
+        }
+    except ResumeParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ProfileExtractionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error parsing resume: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Failed to parse resume: {exc}") from exc
+
+
+@app.post("/api/jobs/search")
+async def search_jobs_sync(req: SearchPreferencesRequest) -> dict[str, Any]:
+    """Run the full job search pipeline synchronously and return the report."""
+    return await _run_pipeline(req)
+
+
+@app.post("/api/jobs/search/start")
+async def start_search_task(req: SearchPreferencesRequest) -> dict[str, str]:
+    """Start an asynchronous job search task and return its task_id for streaming/polling."""
+    if len(_SEARCH_TASKS) > 25:
+        finished = [tid for tid, st in _SEARCH_TASKS.items() if st.get("status") in ("completed", "failed")]
+        for tid in finished[:-10]:
+            _SEARCH_TASKS.pop(tid, None)
+    task_id = uuid.uuid4().hex
+    task_state: dict[str, Any] = {
+        "status": "running",
+        "step": 0,
+        "message": "Initializing multi-platform discovery engine…",
+        "progress": 0.04,
+        "stats": {},
+        "result": None,
+        "error": None,
+    }
+    _SEARCH_TASKS[task_id] = task_state
+
+    def _on_progress(payload: dict[str, Any]) -> None:
+        task_state.update(payload)
+
+    async def _runner() -> None:
+        try:
+            res = await _run_pipeline(req, progress_cb=_on_progress)
+            task_state["result"] = res
+            task_state["stats"] = res.get("stats", {})
+            task_state["progress"] = 1.0
+            task_state["step"] = 6
+            task_state["message"] = (
+                f"Ready: {res['stats'].get('active_matches', 0)} active matches evaluated."
+            )
+            task_state["status"] = "completed"
+        except Exception as exc:
+            logger.exception("Async search task %s failed: %s", task_id, exc)
+            task_state["status"] = "failed"
+            task_state["error"] = str(exc)
+            task_state["message"] = f"Pipeline failed: {exc}"
+
+    asyncio.create_task(_runner())
+    return {"task_id": task_id}
+
+
+@app.get("/api/jobs/search/{task_id}")
+def get_search_task_status(task_id: str) -> dict[str, Any]:
+    """Poll status and results of a running or completed search task."""
+    state = _SEARCH_TASKS.get(task_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Search task not found.")
+    return state
+
+
+@app.get("/api/jobs/search/{task_id}/stream")
+async def stream_search_task(task_id: str) -> StreamingResponse:
+    """Stream real-time Server-Sent Events (SSE) updates for a running search task."""
+    if task_id not in _SEARCH_TASKS:
+        raise HTTPException(status_code=404, detail="Search task not found.")
+
+    async def _event_generator():
+        last_sent = ""
+        while True:
+            state = _SEARCH_TASKS.get(task_id)
+            if state is None:
+                break
+            payload = {
+                "status": state["status"],
+                "step": state["step"],
+                "message": state["message"],
+                "progress": state["progress"],
+                "stats": state["stats"],
+                "error": state["error"],
+                "result": state["result"] if state["status"] == "completed" else None,
+            }
+            encoded = json.dumps(payload)
+            if encoded != last_sent:
+                yield f"data: {encoded}\n\n"
+                last_sent = encoded
+            if state["status"] in ("completed", "failed"):
+                break
+            await asyncio.sleep(0.35)
+
+    return StreamingResponse(_event_generator(), media_type="text/event-stream")
+
+
+@app.post("/api/alumni/search")
+async def search_alumni_endpoint(req: AlumniSearchRequest) -> dict[str, Any]:
+    """Run the evidence-verified GCT alumni finder pipeline for matched companies or a specific company."""
+    cfg = AlumniConfig()
+    search_key = (
+        cfg.brave_api_key
+        if cfg.search_provider == "brave"
+        else (cfg.tavily_api_key if cfg.search_provider == "tavily" else cfg.serper_api_key)
+    )
+    if not (search_key and search_key.strip()):
+        raise HTTPException(
+            status_code=503,
+            detail=f"{cfg.search_provider.upper()}_API_KEY is not configured in .env or environment.",
+        )
+
+    jobs_input = req.jobs
+    if req.company_name:
+        target_low = req.company_name.strip().lower()
+        filtered = [
+            j
+            for j in jobs_input
+            if str((j.get("job") if isinstance(j.get("job"), dict) else j).get("company", "")).strip().lower()
+            == target_low
+        ]
+        jobs_input = filtered or [{"company": req.company_name.strip(), "url": "", "source": "manual"}]
+
+    if not jobs_input:
+        return AlumniPipelineReport().model_dump(mode="json")
+
+    _, model_name = _resolve_model()
+    report = await run_alumni_pipeline(
+        job_results=jobs_input,
+        config=cfg,
+        llm_model=model_name,
+    )
+    return report.model_dump(mode="json")
+
+
+@app.post("/api/alumni/csv")
+def export_alumni_csv(report_data: dict[str, Any]) -> Response:
+    """Export verified GCT alumni results to downloadable CSV."""
+    report = AlumniPipelineReport.model_validate(report_data)
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Full Name",
+        "Company",
+        "Designation",
+        "Profile URL",
+        "Education Institution",
+        "Education Degree",
+        "Education Quote",
+        "Education Source URL",
+        "Employment Quote",
+        "Employment Source URL",
+        "Date Checked",
+        "Status",
+    ])
+    for cr in report.company_results:
+        for c in cr.verified_alumni:
+            edu_inst = c.education.institution if c.education else ""
+            edu_deg = (c.education.degree or "") if c.education else ""
+            edu_quote = c.education_evidence.quote if c.education_evidence else ""
+            edu_url = str(c.education_evidence.source_url) if c.education_evidence else ""
+            emp_quote = c.employment_evidence.quote if c.employment_evidence else ""
+            emp_url = str(c.employment_evidence.source_url) if c.employment_evidence else ""
+            dt_checked = str(c.education_evidence.date_checked) if c.education_evidence else ""
+            writer.writerow([
+                c.full_name,
+                cr.company_group.canonical_name,
+                c.designation or "",
+                str(c.profile_url) if c.profile_url else "",
+                edu_inst,
+                edu_deg,
+                edu_quote,
+                edu_url,
+                emp_quote,
+                emp_url,
+                dt_checked,
+                "VERIFIED",
+            ])
+
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="verified_gct_alumni.csv"'},
+    )
+
+
+# ── Optional Built React Frontend Serving ───────────────────────────
+
+_env_dist = os.getenv("FRONTEND_DIST_DIR", "").strip()
+_FRONTEND_DIST = (
+    pathlib.Path(_env_dist)
+    if _env_dist
+    else (
+        (_REPO_DIR / "frontend" / "dist")
+        if (_REPO_DIR / "frontend" / "dist").exists()
+        else (_ROOT_DIR / "frontend" / "dist")
+    )
+)
+if _FRONTEND_DIST.exists():
+    assets_dir = _FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str) -> FileResponse:
+        if full_path in ("health", "api/health") or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        dist_root = _FRONTEND_DIST.resolve()
+        target = (_FRONTEND_DIST / full_path).resolve()
+        if full_path and target.is_relative_to(dist_root) and target.is_file():
+            return FileResponse(str(target))
+        return FileResponse(str(dist_root / "index.html"))

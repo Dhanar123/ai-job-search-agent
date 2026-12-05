@@ -74,47 +74,41 @@ The Verified Alumni Finder searches public web directories (such as public Linke
 
 ## 🚀 Quick Start
 
-### 1. Clone & Install
+### 1. Project Structure
+- **`backend/`**: FastAPI server (`api/server.py`), multi-ATS portal providers, filtering, AI matching, GCT alumni pipeline, and `requirements.txt`
+- **`frontend/`**: React 18 + TypeScript + Vite SPA
+- **`.github/workflows/ci-cd.yml`**: Automated backend pytest, health check, frontend build, and Docker verification
+
+### 2. Configure & Run Backend
 ```bash
-git clone <repo-url>
-cd ai-job-search-agent
+cd backend
 python -m venv .venv
-# Activate virtual environment
 # Windows: .venv\Scripts\activate | Unix: source .venv/bin/activate
 pip install -r requirements.txt
+uvicorn api.server:app --reload --port 8000
 ```
+Verify readiness at `http://127.0.0.1:8000/health` or `http://127.0.0.1:8000/api/health`.
 
-### 2. Configure Environment
-Create a `.env` file from `.env.example`:
-```ini
-GROQ_API_KEY=gsk_your_groq_api_key_here
-GROQ_MODEL=qwen/qwen3.8-27b
-```
-
-### 3. Run Locally
+### 3. Run Frontend
 ```bash
-streamlit run app.py
+cd frontend
+npm install
+npm run dev
 ```
-Open your browser at `http://localhost:8501`.
+Open your browser at `http://localhost:5173`.
 
 ---
 
 ## 🧪 Testing
 
-The test suite covers the entire pipeline and 9 critical end-to-end failure/edge scenarios:
-
 ```bash
-# Run the complete Step 9 End-to-End Suite (9 scenarios)
-python tests/test_step9_e2e.py
-
-# Run unit and integration test suites
-python tests/test_filtering.py
-python tests/test_validation.py
-python tests/test_ui_pipeline.py
+cd backend
+pip install -r requirements-dev.txt
+pytest tests/test_api.py tests/test_company_portals.py tests/test_google_jobs.py tests/test_filtering.py tests/alumni/ -v
 ```
 
 ---
 
 ## ☁️ Deployment
 
-For deployment to **Streamlit Community Cloud**, see [DEPLOYMENT.md](DEPLOYMENT.md).
+For CI/CD pipelines, Docker Compose, and deployment setup on the `DEPLOYMENT` branch, see [DEPLOYMENT.md](DEPLOYMENT.md).

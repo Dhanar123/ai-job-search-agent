@@ -1,0 +1,120 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - DEPLOYMENT
+      - main
+  pull_request:
+    branches:
+      - DEPLOYMENT
+      - main
+
+jobs:
+  backend-ci:
+    name: Backend Tests & Health Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          python -m pip check
+
+      - name: Run FastAPI & pipeline tests
+        run: |
+          pytest tests/test_api.py tests/test_company_portals.py tests/test_google_jobs.py tests/test_filtering.py tests/alumni/ -v
+
+      - name: Smoke-test backend health endpoints
+        run: |
+          uvicorn api.server:app --host 127.0.0.1 --port 8000 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8000/health | python -c "import json,sys; d=json.load(sys.stdin); assert d['status']=='ok' and d['portals_active']>0, d; print('/health OK:', d['status'])"
+          curl -fsS http://127.0.0.1:8000/api/health | python -c "import json,sys; d=json.load(sys.stdin); assert d['status']=='ok' and d['portals_active']>0, d; print('/api/health OK:', d['status'])"
+
+  frontend-ci:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Upload built frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 7
+
+  docker-verify:
+    name: Container Build & Health Probe
+    runs-on: ubuntu-latest
+    needs: [backend-ci, frontend-ci]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build backend container image
+        run: docker build -t ai-job-agent-backend:${{ github.sha }} -f backend/Dockerfile backend
+
+      - name: Build frontend container image
+        run: docker build -t ai-job-agent-frontend:${{ github.sha }} -f frontend/Dockerfile frontend
+
+      - name: Verify running backend container health check
+        run: |
+          docker run -d --name backend-smoke -p 8000:8000 ai-job-agent-backend:${{ github.sha }}
+          trap "docker rm -f backend-smoke 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/api/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/api/health
