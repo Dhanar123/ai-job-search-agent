@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Callable
 
@@ -19,7 +20,6 @@ from services.alumni.schemas import (
     AlumniCandidate,
     AlumniPipelineReport,
     CompanyAlumniResult,
-    CompanyGroup,
     SearchResult,
 )
 from services.alumni.search_client import AlumniSearchClient
@@ -36,30 +36,7 @@ async def run_alumni_pipeline(
     http_client: httpx.AsyncClient | None = None,
     status_callback: Callable[[str, float], None] | None = None,
 ) -> AlumniPipelineReport:
-    """Run the complete alumni discovery and verification pipeline.
-
-    Order of operations:
-    1. Extract companies from job results
-    2. Text normalization & conservative duplicate grouping
-    3. Generate targeted search queries per company
-    4. Execute search API calls with bounded concurrency and quotas
-    5. Structured LLM candidate extraction from search results
-    6. Independent evidence verification (education, employment, name collision)
-    7. Pydantic validation
-    8. Select ALL verified alumni per company group and sort by evidence quality
-
-    Args:
-        job_results: ValidationReport or list of job postings/results.
-        config: Alumni configuration.
-        search_client: Custom or mocked AlumniSearchClient.
-        llm_client: Optional OpenAI/Groq client.
-        llm_model: Optional LLM model identifier.
-        http_client: Optional httpx.AsyncClient for HTTP requests.
-        status_callback: Optional progress callback receiving (stage_message, fraction).
-
-    Returns:
-        AlumniPipelineReport with all findings, metrics, and debug data.
-    """
+    """Run the complete alumni discovery and verification pipeline."""
     cfg = config or AlumniConfig()
     client_search = search_client or AlumniSearchClient(config=cfg)
 
@@ -89,92 +66,97 @@ async def run_alumni_pipeline(
     company_groups = group_and_deduplicate_companies(company_records, config=cfg)
     total_groups = len(company_groups)
 
-    results: list[CompanyAlumniResult] = []
-
-    # Prepare HTTP client if not provided
     created_client = False
     active_http_client = http_client
     if active_http_client is None:
         active_http_client = httpx.AsyncClient(trust_env=False)
         created_client = True
 
-    try:
-        # ── Stages 3 to 8: Per-company search, extraction, verification ──
-        for idx, group in enumerate(company_groups, start=1):
-            base_prog = 0.15 + (0.80 * ((idx - 1) / total_groups))
-            _notify(
-                f"Processing company {idx}/{total_groups}: '{group.canonical_name}'...",
-                base_prog,
-            )
+    company_sem = asyncio.Semaphore(4)
+    completed_count = 0
 
+    async def _process_company(group) -> CompanyAlumniResult:
+        nonlocal completed_count
+        async with company_sem:
             queries = generate_company_queries(group, config=cfg)
             aggregated_search_results: list[SearchResult] = []
+            seen_urls: set[str] = set()
             queries_executed: list[str] = []
-
-            # Execute queries with error boundary per company
             company_search_failed = False
             search_error_msg = ""
 
-            for q in queries:
-                try:
-                    res = await client_search.search(q, client=active_http_client)
-                    queries_executed.append(q)
-                    for r in res:
-                        # Deduplicate by URL
-                        if not any(existing.url == r.url for existing in aggregated_search_results):
-                            aggregated_search_results.append(r)
-                except Exception as exc:
+            async def _run_query(q: str):
+                res = await client_search.search(q, client=active_http_client)
+                return q, res
+
+            query_outcomes = await asyncio.gather(
+                *[_run_query(q) for q in queries],
+                return_exceptions=True,
+            )
+
+            for q, outcome in zip(queries, query_outcomes):
+                if isinstance(outcome, Exception):
                     logger.error(
                         "Search API failed for company '%s', query '%s': %s",
                         group.canonical_name,
                         q,
-                        exc,
+                        outcome,
                     )
                     company_search_failed = True
-                    search_error_msg = str(exc)
-                    # Continue with remaining queries instead of aborting
+                    search_error_msg = str(outcome)
                     continue
+                _, res = outcome
+                queries_executed.append(q)
+                for r in res:
+                    if r.url not in seen_urls:
+                        seen_urls.add(r.url)
+                        aggregated_search_results.append(r)
 
             if company_search_failed and not aggregated_search_results:
-                results.append(
-                    CompanyAlumniResult(
-                        company_group=group,
-                        status="search_failed",
-                        verified_alumni=[],
-                        rejected_candidates=[],
-                        message=f"Search failed: {search_error_msg}",
-                        queries_executed=queries_executed,
-                    )
-                )
-                continue
-
-            # Stage 7: LLM Candidate Extraction
-            raw_candidates = extract_alumni_from_search_results(
-                search_results=aggregated_search_results,
-                company_name=group.canonical_name,
-                college_name=cfg.college_name,
-                client=llm_client,
-                model=llm_model,
-            )
-
-            # Stage 8: Evidence-based verification
-            evaluated_candidates: list[AlumniCandidate] = []
-            for raw_c in raw_candidates:
-                verified_c = verify_alumni_candidate(
-                    candidate=raw_c,
+                res_obj = CompanyAlumniResult(
                     company_group=group,
-                    config=cfg,
+                    status="search_failed",
+                    verified_alumni=[],
+                    rejected_candidates=[],
+                    message=f"Search failed: {search_error_msg}",
+                    queries_executed=queries_executed,
                 )
-                evaluated_candidates.append(verified_c)
+            else:
+                raw_candidates = await asyncio.to_thread(
+                    extract_alumni_from_search_results,
+                    search_results=aggregated_search_results,
+                    company_name=group.canonical_name,
+                    college_name=cfg.college_name,
+                    client=llm_client,
+                    model=llm_model,
+                )
 
-            # Stage 10: Selection of ALL verified alumni
-            group_result = select_verified_alumni(
-                candidates=evaluated_candidates,
-                company_group=group,
-                queries_executed=queries_executed,
+                evaluated_candidates: list[AlumniCandidate] = [
+                    verify_alumni_candidate(
+                        candidate=raw_c,
+                        company_group=group,
+                        config=cfg,
+                    )
+                    for raw_c in raw_candidates
+                ]
+
+                res_obj = select_verified_alumni(
+                    candidates=evaluated_candidates,
+                    company_group=group,
+                    queries_executed=queries_executed,
+                )
+
+            completed_count += 1
+            base_prog = 0.15 + (0.80 * (completed_count / max(total_groups, 1)))
+            _notify(
+                f"Evaluated {completed_count}/{total_groups}: '{group.canonical_name}'",
+                base_prog,
             )
-            results.append(group_result)
+            return res_obj
 
+    try:
+        # ── Stages 3 to 8: Concurrent per-company search, extraction, verification ──
+        results = list(await asyncio.gather(*[_process_company(g) for g in company_groups]))
     finally:
         if created_client:
             await active_http_client.aclose()

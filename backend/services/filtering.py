@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from enum import Enum
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -532,18 +533,44 @@ _CITY_ALIASES = {
 }
 
 
-def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
-    """Evaluate a single job posting against candidate filter criteria.
+@lru_cache(maxsize=512)
+def _word_boundary_re(term_lower: str) -> re.Pattern[str]:
+    """Compile and cache case-insensitive word-boundary pattern."""
+    return re.compile(r"\b" + re.escape(term_lower) + r"\b", re.IGNORECASE)
 
-    Implements the core policy:
-    - Never reject if required information is missing from the posting.
-    - Explicitly marks missing information in `unknown_fields` for further checking.
-    - Only rejects on explicit negative constraints or unambiguous mismatches.
-    """
+
+_NON_TECH_TITLE_RE = re.compile(
+    r"\b(?:account executive|sales|brand designer|product designer|graphic designer|"
+    r"customer activation|customer success|recruiter|talent acquisition|copywriter|"
+    r"marketing|business systems analyst|legal|finance)\b",
+    re.IGNORECASE,
+)
+
+
+def _evaluate_job_core(
+    job: JobPosting,
+    criteria: FilterCriteria,
+    *,
+    build_rejected: bool = True,
+) -> FilteredJob | None:
+    """Evaluate a single job posting against candidate filter criteria."""
     eval_res = FilterEvaluation()
     title = job.title or ""
-    desc = job.description or ""
+    raw_desc = job.description or ""
+    desc = raw_desc[:4000] if len(raw_desc) > 4000 else raw_desc
     loc = job.location or ""
+    title_lower = title.lower()
+
+    def _reject() -> FilteredJob | None:
+        if not build_rejected:
+            return None
+        return FilteredJob(
+            **job.model_dump(),
+            is_eligible=False,
+            status=EligibilityStatus.REJECTED,
+            unknown_fields=eval_res.unknown_fields,
+            evaluation=eval_res,
+        )
 
     # ── 1. Excluded keywords check ──────────────────────────────────
     if criteria.excluded_keywords:
@@ -551,17 +578,10 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
             ex_clean = ex.strip().lower()
             if not ex_clean:
                 continue
-            # Check title with word boundary regex
-            if re.search(r'\b' + re.escape(ex_clean) + r'\b', title.lower()):
+            if _word_boundary_re(ex_clean).search(title_lower):
                 eval_res.role_match = False
                 eval_res.failure_reasons.append(f"Title contains excluded keyword: '{ex}'")
-                return FilteredJob(
-                    **job.model_dump(),
-                    is_eligible=False,
-                    status=EligibilityStatus.REJECTED,
-                    unknown_fields=eval_res.unknown_fields,
-                    evaluation=eval_res,
-                )
+                return _reject()
 
     # ── 2. Preferred roles and keywords ─────────────────────────────
     role_targets = [r.strip() for r in (criteria.preferred_roles + criteria.keywords) if r.strip()]
@@ -571,55 +591,41 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
 
         for target in role_targets:
             target_lower = target.lower()
-            # Direct exact phrase match in title
-            if re.search(r'\b' + re.escape(target_lower) + r'\b', title.lower()):
+            if _word_boundary_re(target_lower).search(title_lower):
                 matched_target = True
                 eval_res.passed_reasons.append(f"Title matches target role/keyword: '{target}'")
                 break
 
-            # Word token subset match in title (e.g. "Python Engineer" in "Senior Python Backend Engineer")
             target_tokens = _extract_word_tokens(target) - _STOPWORDS
             if target_tokens and target_tokens.issubset(title_tokens):
                 matched_target = True
                 eval_res.passed_reasons.append(f"Title tokens match role: '{target}'")
                 break
 
-            # Smart role token subset match (stripping embedded location tokens like 'india', 'bangalore')
             role_tokens = target_tokens - _LOCATION_TOKENS
             if role_tokens and role_tokens.issubset(title_tokens):
                 matched_target = True
                 eval_res.passed_reasons.append(f"Title tokens match core role: '{target}'")
                 break
 
-        # Obvious non-technical role indicators that should never match technical queries
-        non_tech_patterns = [
-            r"\baccount executive\b", r"\bsales\b", r"\bbrand designer\b", r"\bproduct designer\b",
-            r"\bgraphic designer\b", r"\bcustomer activation\b", r"\bcustomer success\b",
-            r"\brecruiter\b", r"\btalent acquisition\b", r"\bcopywriter\b", r"\bmarketing\b",
-            r"\bbusiness systems analyst\b", r"\blegal\b", r"\bfinance\b",
-        ]
-        title_lower = title.lower()
-        is_explicit_non_tech = any(re.search(p, title_lower) for p in non_tech_patterns)
-
-        # If targeting engineering/technical, do not let non-tech titles match merely via description boilerplate
+        is_explicit_non_tech = bool(_NON_TECH_TITLE_RE.search(title_lower))
         is_targeting_tech = any(
             t in " ".join(role_targets).lower()
             for t in ("engineer", "developer", "software", "backend", "frontend", "fullstack", "devops", "data")
         )
 
-        # If not matched in title, check description (only if not an obvious non-tech title)
+        # If not matched in title, check bounded description (only if not an obvious non-tech title)
         if not matched_target and desc and not (is_targeting_tech and is_explicit_non_tech):
-            desc_tokens = _extract_word_tokens(desc)
+            desc_lower = desc.lower()
+            desc_tokens = _extract_word_tokens(desc_lower)
             for target in role_targets:
                 target_lower = target.lower()
-                # Direct phrase in description (avoid common words like 'software' alone)
                 if len(target_lower) > 4 and target_lower not in {"software", "engineer", "developer"}:
-                    if re.search(r'\b' + re.escape(target_lower) + r'\b', desc.lower()):
+                    if _word_boundary_re(target_lower).search(desc_lower):
                         matched_target = True
                         eval_res.passed_reasons.append(f"Description matches keyword: '{target}'")
                         break
 
-                # Significant distinctive tokens (e.g. "python", "fastapi") in description
                 distinctive_tokens = {
                     t for t in (_extract_word_tokens(target) - _STOPWORDS)
                     if t not in {"engineer", "developer", "specialist", "consultant", "software"}
@@ -634,13 +640,7 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
         else:
             eval_res.role_match = False
             eval_res.failure_reasons.append(f"Does not match preferred roles/keywords: {role_targets}")
-            return FilteredJob(
-                **job.model_dump(),
-                is_eligible=False,
-                status=EligibilityStatus.REJECTED,
-                unknown_fields=eval_res.unknown_fields,
-                evaluation=eval_res,
-            )
+            return _reject()
     else:
         eval_res.role_match = True
 
@@ -652,32 +652,22 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
         if onsite_only:
             eval_res.location_match = False
             eval_res.failure_reasons.append("Job explicitly specifies on-site only / no remote")
-            return FilteredJob(
-                **job.model_dump(),
-                is_eligible=False,
-                status=EligibilityStatus.REJECTED,
-                unknown_fields=eval_res.unknown_fields,
-                evaluation=eval_res,
-            )
+            return _reject()
         elif remote_ok:
             eval_res.location_match = True
             eval_res.passed_reasons.append("Remote eligible")
         elif not loc.strip():
-            # Missing location information: DO NOT REJECT
             eval_res.location_match = None
             eval_res.unknown_fields.append("location")
             eval_res.passed_reasons.append("Location unspecified — marked for verification")
         else:
-            # Stated city but does not say remote: DO NOT REJECT, mark for checking
             eval_res.location_match = None
             eval_res.unknown_fields.append("remote_eligibility")
             eval_res.passed_reasons.append(f"Location is '{loc}', remote status unconfirmed")
 
     elif criteria.locations:
-        # Check against list of preferred locations
         pref_locs_clean = [pl.strip().lower() for pl in criteria.locations if pl.strip()]
         if not loc.strip():
-            # Missing location: DO NOT REJECT
             eval_res.location_match = None
             eval_res.unknown_fields.append("location")
             eval_res.passed_reasons.append("Location unspecified — marked for verification")
@@ -701,13 +691,7 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
             else:
                 eval_res.location_match = False
                 eval_res.failure_reasons.append(f"Location '{loc}' does not match preferences: {criteria.locations}")
-                return FilteredJob(
-                    **job.model_dump(),
-                    is_eligible=False,
-                    status=EligibilityStatus.REJECTED,
-                    unknown_fields=eval_res.unknown_fields,
-                    evaluation=eval_res,
-                )
+                return _reject()
     else:
         eval_res.location_match = True
 
@@ -718,25 +702,17 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
             crit_curr = getattr(criteria, "salary_currency", "INR") or "INR"
             sal_max_conv = convert_salary_amount(sal_max, from_currency=cur, to_currency=crit_curr)
             if sal_max_conv < criteria.min_salary:
-                # Explicitly below minimum expectation
                 eval_res.salary_match = False
                 eval_res.failure_reasons.append(
                     f"Offered max salary ({cur} {sal_max:,.0f} ≈ {crit_curr} {sal_max_conv:,.0f}) is below minimum requirement ({crit_curr} {criteria.min_salary:,.0f})"
                 )
-                return FilteredJob(
-                    **job.model_dump(),
-                    is_eligible=False,
-                    status=EligibilityStatus.REJECTED,
-                    unknown_fields=eval_res.unknown_fields,
-                    evaluation=eval_res,
-                )
+                return _reject()
             else:
                 eval_res.salary_match = True
                 eval_res.passed_reasons.append(
                     f"Salary range ({cur} {sal_min:,.0f} - {sal_max:,.0f}) meets requirement"
                 )
         else:
-            # Salary info is not provided in posting: DO NOT REJECT
             eval_res.salary_match = None
             eval_res.unknown_fields.append("salary")
             eval_res.passed_reasons.append("Salary not stated in posting — marked for verification")
@@ -749,32 +725,19 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
     req_years_min, _ = extract_experience_years(desc)
     job_level = extract_level_from_title(title)
 
-    # Check experience years if candidate has an upper limit or is entry-level
     if req_years_min is not None:
         if cand_max_years is not None and req_years_min > (cand_max_years + 2):
             eval_res.experience_match = False
             eval_res.failure_reasons.append(
                 f"Requires {req_years_min}+ years experience (candidate max: {cand_max_years})"
             )
-            return FilteredJob(
-                **job.model_dump(),
-                is_eligible=False,
-                status=EligibilityStatus.REJECTED,
-                unknown_fields=eval_res.unknown_fields,
-                evaluation=eval_res,
-            )
+            return _reject()
         elif cand_level == "entry" and req_years_min >= 4:
             eval_res.experience_match = False
             eval_res.failure_reasons.append(
                 f"Requires {req_years_min}+ years experience for entry-level preference"
             )
-            return FilteredJob(
-                **job.model_dump(),
-                is_eligible=False,
-                status=EligibilityStatus.REJECTED,
-                unknown_fields=eval_res.unknown_fields,
-                evaluation=eval_res,
-            )
+            return _reject()
         else:
             eval_res.experience_match = True
             eval_res.passed_reasons.append(f"Experience requirement ({req_years_min}+ years) compatible")
@@ -782,18 +745,11 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
         if cand_level == "entry" and job_level in ("senior", "lead", "staff"):
             eval_res.experience_match = False
             eval_res.failure_reasons.append(f"Senior role ('{job_level}') incompatible with entry-level preference")
-            return FilteredJob(
-                **job.model_dump(),
-                is_eligible=False,
-                status=EligibilityStatus.REJECTED,
-                unknown_fields=eval_res.unknown_fields,
-                evaluation=eval_res,
-            )
+            return _reject()
         else:
             eval_res.experience_match = True
             eval_res.passed_reasons.append(f"Seniority level ('{job_level}') compatible")
     else:
-        # Experience is not stated in posting: DO NOT REJECT
         if cand_level or cand_max_years is not None:
             eval_res.experience_match = None
             eval_res.unknown_fields.append("experience_requirements")
@@ -826,15 +782,8 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
                 eval_res.failure_reasons.append(
                     f"Job type {detected_types} does not match preferred {criteria.job_types}"
                 )
-                return FilteredJob(
-                    **job.model_dump(),
-                    is_eligible=False,
-                    status=EligibilityStatus.REJECTED,
-                    unknown_fields=eval_res.unknown_fields,
-                    evaluation=eval_res,
-                )
+                return _reject()
         else:
-            # Job type not stated: DO NOT REJECT
             eval_res.job_type_match = None
             eval_res.unknown_fields.append("job_type")
             eval_res.passed_reasons.append("Job type unspecified — marked for verification")
@@ -851,6 +800,13 @@ def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
         unknown_fields=eval_res.unknown_fields,
         evaluation=eval_res,
     )
+
+
+def evaluate_job(job: JobPosting, criteria: FilterCriteria) -> FilteredJob:
+    """Evaluate a single job posting against candidate filter criteria."""
+    result = _evaluate_job_core(job, criteria, build_rejected=True)
+    assert result is not None
+    return result
 
 
 # ── Public Filtering API ────────────────────────────────────────────
@@ -879,8 +835,8 @@ def apply_filters(
 
     results: list[FilteredJob] = []
     for job in candidates:
-        evaluated = evaluate_job(job, criteria)
-        if evaluated.is_eligible:
+        evaluated = _evaluate_job_core(job, criteria, build_rejected=False)
+        if evaluated is not None and evaluated.is_eligible:
             if evaluated.status == EligibilityStatus.PASSED:
                 results.append(evaluated)
             elif evaluated.status == EligibilityStatus.REVIEW_NEEDED and include_review_needed:

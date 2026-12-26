@@ -1,6 +1,8 @@
 # Environment
 .env
+backend/.env
 .venv/
+backend/.venv/
 venv/
 env/
 
@@ -11,6 +13,8 @@ __pycache__/
 dist/
 build/
 *.egg
+.pytest_cache/
+backend/.pytest_cache/
 
 # IDE
 .vscode/
@@ -24,6 +28,13 @@ Thumbs.db
 
 # Streamlit
 .streamlit/secrets.toml
+backend/.streamlit/secrets.toml
 
 # Uploads
 uploads/
+
+# Frontend React / Node
+frontend/node_modules/
+node_modules/
+frontend/dist/
+*.tsbuildinfo

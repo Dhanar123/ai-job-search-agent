@@ -6,6 +6,11 @@ import os
 from typing import Any
 
 
+def _clean_secret(val: str) -> str:
+    """Trim whitespace and accidental surrounding quotes on env secret strings."""
+    return val.strip().strip('"').strip("'").strip()
+
+
 def _get_setting(key: str, default: str = "") -> str:
     """Retrieve setting from os.environ or streamlit.secrets if available."""
     val = os.getenv(key, "")
@@ -64,18 +69,38 @@ class AlumniConfig:
         except ValueError:
             self.max_api_calls = 60
 
-        self.search_provider = (
-            search_provider or _get_setting("SEARCH_PROVIDER", "serper")
+        explicit_provider = _clean_secret(
+            search_provider
+            or _get_setting("SEARCH_PROVIDER", "")
+            or _get_setting("ALUMNI_SEARCH_PROVIDER", "")
         ).lower()
 
-        self.serper_api_key = (
+        self.serper_api_key = _clean_secret(
             serper_api_key
             or _get_setting("SERPER_API_KEY", "")
             or _get_setting("SERP_API_KEY", "")
             or _get_setting("SERPAPI_API_KEY", "")
         )
-        self.brave_api_key = _get_setting("BRAVE_API_KEY", "")
-        self.tavily_api_key = _get_setting("TAVILY_API_KEY", "")
+        self.brave_api_key = _clean_secret(_get_setting("BRAVE_API_KEY", ""))
+        self.tavily_api_key = _clean_secret(_get_setting("TAVILY_API_KEY", ""))
+
+        if explicit_provider:
+            self.search_provider = explicit_provider
+        elif self.serper_api_key:
+            self.search_provider = "serper"
+        elif self.tavily_api_key:
+            self.search_provider = "tavily"
+        elif self.brave_api_key:
+            self.search_provider = "brave"
+        else:
+            self.search_provider = "serper"
+
+        # If selected default has no key, fall back to any configured search provider key
+        if self.search_provider == "serper" and not self.serper_api_key:
+            if self.tavily_api_key:
+                self.search_provider = "tavily"
+            elif self.brave_api_key:
+                self.search_provider = "brave"
 
         self.fuzzy_merge_threshold = fuzzy_merge_threshold
         self.fuzzy_ambiguous_threshold = fuzzy_ambiguous_threshold
