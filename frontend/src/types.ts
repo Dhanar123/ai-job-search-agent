@@ -124,10 +124,16 @@ export interface SearchStats {
   excluded: number;
 }
 
+export interface ScanErrorItem {
+  provider: string;
+  identifier: string;
+  error: string;
+}
+
 export interface SearchResponsePayload {
   report: ValidationReport;
   stats: SearchStats;
-  scan_errors: string[];
+  scan_errors: Array<ScanErrorItem | string>;
   model: string;
 }
 

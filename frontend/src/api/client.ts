@@ -25,19 +25,32 @@ async function parseErrorDetail(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`;
 }
 
-export async function fetchHealth(): Promise<HealthStatus> {
-  const res = await fetch(apiUrl('/api/health'));
+export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
+  const res = await fetch(apiUrl('/api/health'), { signal });
   if (!res.ok) throw new Error(await parseErrorDetail(res));
   return res.json();
 }
 
-export async function parseResumeFile(file: File): Promise<ResumeParseResponse> {
+export async function fetchSampleResumeFile(signal?: AbortSignal): Promise<File> {
+  const res = await fetch('/Sample-resume.pdf', { signal });
+  if (!res.ok) {
+    throw new Error('Could not load sample resume PDF.');
+  }
+  const blob = await res.blob();
+  return new File([blob], 'Sample-resume.pdf', { type: 'application/pdf' });
+}
+
+export async function parseResumeFile(
+  file: File,
+  signal?: AbortSignal,
+): Promise<ResumeParseResponse> {
   const formData = new FormData();
   formData.append('file', file);
 
   const res = await fetch(apiUrl('/api/resume/parse'), {
     method: 'POST',
     body: formData,
+    signal,
   });
 
   if (!res.ok) {
@@ -69,22 +82,31 @@ export async function runStreamingJobSearch(
     let pollTimer: number | null = null;
     const eventSource = new EventSource(apiUrl(`/api/jobs/search/${task_id}/stream`));
 
+    const onAbort = () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(new DOMException('Search aborted by user.', 'AbortError'));
+      }
+    };
+
     const cleanup = () => {
       eventSource.close();
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
         pollTimer = null;
       }
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
     };
 
     if (signal) {
-      signal.addEventListener('abort', () => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          reject(new DOMException('Search aborted by user.', 'AbortError'));
-        }
-      });
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort);
     }
 
     const handleEventPayload = (ev: SearchStreamEvent) => {
@@ -145,7 +167,13 @@ export async function runStreamingJobSearch(
           if (!settled) {
             settled = true;
             cleanup();
-            reject(err instanceof Error ? err.message ? err : new Error('Search connection interrupted.') : new Error('Search connection interrupted.'));
+            reject(
+              err instanceof Error
+                ? err.message
+                  ? err
+                  : new Error('Search connection interrupted.')
+                : new Error('Search connection interrupted.'),
+            );
           }
         }
       }, 1200);
@@ -161,6 +189,7 @@ export async function runStreamingJobSearch(
 export async function searchVerifiedAlumni(
   jobs: ValidatedJobResult[],
   companyName?: string | null,
+  signal?: AbortSignal,
 ): Promise<AlumniPipelineReport> {
   const res = await fetch(apiUrl('/api/alumni/search'), {
     method: 'POST',
@@ -169,6 +198,7 @@ export async function searchVerifiedAlumni(
       jobs,
       company_name: companyName ?? null,
     }),
+    signal,
   });
 
   if (!res.ok) {
