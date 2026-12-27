@@ -59,6 +59,17 @@ export async function parseResumeFile(
   return res.json();
 }
 
+export async function cancelJobSearch(taskId: string): Promise<void> {
+  try {
+    await fetch(apiUrl(`/api/jobs/search/${taskId}/cancel`), {
+      method: 'POST',
+      keepalive: true,
+    });
+  } catch {
+    // Best-effort cancellation on backend
+  }
+}
+
 export async function runStreamingJobSearch(
   prefs: SearchPreferencesRequest,
   onProgress: (event: SearchStreamEvent) => void,
@@ -86,6 +97,7 @@ export async function runStreamingJobSearch(
       if (!settled) {
         settled = true;
         cleanup();
+        void cancelJobSearch(task_id);
         reject(new DOMException('Search aborted by user.', 'AbortError'));
       }
     };
@@ -116,6 +128,10 @@ export async function runStreamingJobSearch(
         settled = true;
         cleanup();
         resolve(ev.result);
+      } else if (ev.status === 'cancelled') {
+        settled = true;
+        cleanup();
+        reject(new DOMException('Search cancelled.', 'AbortError'));
       } else if (ev.status === 'failed') {
         settled = true;
         cleanup();

@@ -49,7 +49,14 @@ from services.matching import rank_jobs
 from services.portal_catalog import get_portal_abstraction_summary
 from services.resume_parser import ResumeParseError, parse_resume
 from services.scanner import ScanConfig, get_abstracted_scan_sources, scan_all_providers
-from services.validation import ValidationReport, validate_and_rank_results
+from services.validation import (
+    ListingStatus,
+    ValidationReport,
+    get_job_url,
+    get_provider_identifier,
+    normalize_url,
+    validate_and_rank_results,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +81,7 @@ app.add_middleware(
 # ── In-memory Task Store for Streaming Job Searches ─────────────────
 
 _SEARCH_TASKS: dict[str, dict[str, Any]] = {}
+_SEARCH_TASK_HANDLES: dict[str, asyncio.Task[Any]] = {}
 
 
 # ── Request / Response Models ───────────────────────────────────────
@@ -136,6 +144,7 @@ def _create_fallback_profile(req: SearchPreferencesRequest) -> CandidateProfile:
 async def _run_pipeline(
     req: SearchPreferencesRequest,
     progress_cb: Any | None = None,
+    cancel_check: Any | None = None,
 ) -> dict[str, Any]:
     """Execute the full 5-stage pipeline and return serializable results."""
     stats: dict[str, Any] = {
@@ -148,10 +157,28 @@ async def _run_pipeline(
         "excluded": 0,
     }
 
-    def _emit(step: int, message: str, fraction: float) -> None:
-        if progress_cb:
-            progress_cb({"step": step, "message": message, "progress": fraction, "stats": dict(stats)})
+    def _check_cancelled() -> None:
+        if cancel_check and cancel_check():
+            raise asyncio.CancelledError("Search cancelled by user.")
 
+    def _emit(
+        step: int,
+        message: str,
+        fraction: float,
+        partial_results: list[dict[str, Any]] | None = None,
+    ) -> None:
+        if progress_cb:
+            payload: dict[str, Any] = {
+                "step": step,
+                "message": message,
+                "progress": fraction,
+                "stats": dict(stats),
+            }
+            if partial_results is not None:
+                payload["partial_results"] = partial_results
+            progress_cb(payload)
+
+    _check_cancelled()
     sources = get_abstracted_scan_sources(include_rss=True)
     if not sources:
         raise HTTPException(status_code=500, detail="No company portals are configured in backend catalog.")
@@ -183,6 +210,7 @@ async def _run_pipeline(
     else:
         discovered_jobs, scan_errors = await scan_all_providers(scan_cfg)
 
+    _check_cancelled()
     stats["discovered"] = len(discovered_jobs)
 
     if not discovered_jobs:
@@ -200,6 +228,7 @@ async def _run_pipeline(
     eligible_filtered = [j for j in filtered_jobs if j.is_eligible]
     del filtered_jobs
     stats["filtered"] = len(eligible_filtered)
+    _check_cancelled()
 
     if not eligible_filtered:
         gc.collect()
@@ -216,23 +245,92 @@ async def _run_pipeline(
     gc.collect()
     stats["shortlisted"] = len(shortlist)
 
-    _emit(3, f"Fetching full job descriptions for {len(shortlist)} balanced matches…", 0.52)
+    _emit(3, f"Fetching full job descriptions for {len(shortlist)} balanced matches…", 0.50)
     enriched_jobs = await enrich_jobs_with_descriptions(shortlist, max_concurrency=6)
     stats["enriched"] = len(enriched_jobs)
+    _check_cancelled()
 
-    _emit(4, f"Evaluating resume alignment for {len(enriched_jobs)} roles with AI…", 0.72)
-    scored_results = await rank_jobs(
-        active_profile,
-        enriched_jobs,
-        max_concurrency=2,
-        model=selected_model,
+    if not enriched_jobs:
+        empty_report = ValidationReport()
+        return {
+            "report": empty_report.model_dump(mode="json"),
+            "stats": stats,
+            "scan_errors": scan_errors,
+            "model": selected_model,
+        }
+
+    # Stream scored and validated jobs in groups of 3 as they finish (preserving arrival order)
+    _emit(4, f"Evaluating resume alignment for {len(enriched_jobs)} roles with AI…", 0.62)
+    chunks = [enriched_jobs[i : i + 3] for i in range(0, len(enriched_jobs), 3)]
+    accumulated_active = []
+    accumulated_excluded = []
+    seen_dedup_keys: set[str] = set()
+    open_count = 0
+    unverified_count = 0
+    closed_count = 0
+    invalid_url_count = 0
+    duplicate_count = 0
+
+    for idx, chunk in enumerate(chunks, start=1):
+        _check_cancelled()
+        chunk_scored = await rank_jobs(
+            active_profile,
+            chunk,
+            max_concurrency=2,
+            model=selected_model,
+        )
+        stats["scored"] += len(chunk_scored)
+        _check_cancelled()
+
+        chunk_report = await validate_and_rank_results(chunk_scored, max_concurrency=6)
+        _check_cancelled()
+
+        for res in chunk_report.active_results:
+            dup_key = get_provider_identifier(res.job) or normalize_url(get_job_url(res.job))
+            if dup_key and dup_key in seen_dedup_keys:
+                res.is_duplicate = True
+                res.exclusion_reason = "Duplicate listing across streamed batches"
+                accumulated_excluded.append(res)
+                duplicate_count += 1
+                continue
+            if dup_key:
+                seen_dedup_keys.add(dup_key)
+            accumulated_active.append(res)
+            if res.listing_status == ListingStatus.OPEN:
+                open_count += 1
+            elif res.listing_status == ListingStatus.UNVERIFIED:
+                unverified_count += 1
+
+        for ex in chunk_report.excluded_results:
+            accumulated_excluded.append(ex)
+            if ex.is_duplicate:
+                duplicate_count += 1
+            elif ex.listing_status == ListingStatus.CLOSED:
+                closed_count += 1
+            elif ex.listing_status == ListingStatus.INVALID_URL:
+                invalid_url_count += 1
+
+        stats["active_matches"] = len(accumulated_active)
+        stats["excluded"] = len(accumulated_excluded)
+
+        frac = 0.62 + 0.34 * (idx / max(len(chunks), 1))
+        _emit(
+            5 if idx == len(chunks) else 4,
+            "Validating HTTPS application links and live vacancy status…",
+            min(0.96, frac),
+            partial_results=[r.model_dump(mode="json") for r in accumulated_active],
+        )
+
+    report = ValidationReport(
+        active_results=accumulated_active,
+        excluded_results=accumulated_excluded,
+        total_evaluated=len(enriched_jobs),
+        open_count=open_count,
+        unverified_count=unverified_count,
+        closed_count=closed_count,
+        invalid_url_count=invalid_url_count,
+        duplicate_count=duplicate_count,
     )
-    stats["scored"] = len(scored_results)
-
-    _emit(5, "Validating HTTPS application links and live vacancy status…", 0.90)
-    report = await validate_and_rank_results(scored_results, max_concurrency=6)
-    stats["active_matches"] = len(report.active_results)
-    stats["excluded"] = len(report.excluded_results)
 
     return {
         "report": report.model_dump(mode="json"),
@@ -310,9 +408,14 @@ async def search_jobs_sync(req: SearchPreferencesRequest) -> dict[str, Any]:
 async def start_search_task(req: SearchPreferencesRequest) -> dict[str, str]:
     """Start an asynchronous job search task and return its task_id for streaming/polling."""
     if len(_SEARCH_TASKS) > 6:
-        finished = [tid for tid, st in _SEARCH_TASKS.items() if st.get("status") in ("completed", "failed")]
+        finished = [
+            tid
+            for tid, st in _SEARCH_TASKS.items()
+            if st.get("status") in ("completed", "failed", "cancelled")
+        ]
         for tid in finished[:-2]:
             _SEARCH_TASKS.pop(tid, None)
+            _SEARCH_TASK_HANDLES.pop(tid, None)
     task_id = uuid.uuid4().hex
     task_state: dict[str, Any] = {
         "status": "running",
@@ -320,17 +423,29 @@ async def start_search_task(req: SearchPreferencesRequest) -> dict[str, str]:
         "message": "Initializing multi-platform discovery engine…",
         "progress": 0.04,
         "stats": {},
+        "partial_results": [],
+        "cancel_requested": False,
         "result": None,
         "error": None,
     }
     _SEARCH_TASKS[task_id] = task_state
 
     def _on_progress(payload: dict[str, Any]) -> None:
+        if task_state.get("cancel_requested"):
+            return
         task_state.update(payload)
 
     async def _runner() -> None:
         try:
-            res = await _run_pipeline(req, progress_cb=_on_progress)
+            res = await _run_pipeline(
+                req,
+                progress_cb=_on_progress,
+                cancel_check=lambda: bool(task_state.get("cancel_requested")),
+            )
+            if task_state.get("cancel_requested"):
+                task_state["status"] = "cancelled"
+                task_state["message"] = "Search cancelled."
+                return
             task_state["result"] = res
             task_state["stats"] = res.get("stats", {})
             task_state["progress"] = 1.0
@@ -339,14 +454,39 @@ async def start_search_task(req: SearchPreferencesRequest) -> dict[str, str]:
                 f"Ready: {res['stats'].get('active_matches', 0)} active matches evaluated."
             )
             task_state["status"] = "completed"
+        except asyncio.CancelledError:
+            logger.info("Async search task %s cancelled.", task_id)
+            task_state["status"] = "cancelled"
+            task_state["message"] = "Search cancelled."
         except Exception as exc:
             logger.exception("Async search task %s failed: %s", task_id, exc)
             task_state["status"] = "failed"
             task_state["error"] = str(exc)
             task_state["message"] = f"Pipeline failed: {exc}"
+        finally:
+            _SEARCH_TASK_HANDLES.pop(task_id, None)
 
-    asyncio.create_task(_runner())
+    _SEARCH_TASK_HANDLES[task_id] = asyncio.create_task(_runner())
     return {"task_id": task_id}
+
+
+@app.post("/api/jobs/search/{task_id}/cancel")
+async def cancel_search_task(task_id: str) -> dict[str, str]:
+    """Cancel a running job search task on the backend."""
+    state = _SEARCH_TASKS.get(task_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Search task not found.")
+
+    if state.get("status") in ("completed", "failed", "cancelled"):
+        return {"task_id": task_id, "status": str(state["status"])}
+
+    state["cancel_requested"] = True
+    state["status"] = "cancelled"
+    state["message"] = "Search cancelled."
+    handle = _SEARCH_TASK_HANDLES.get(task_id)
+    if handle and not handle.done():
+        handle.cancel()
+    return {"task_id": task_id, "status": "cancelled"}
 
 
 @app.get("/api/jobs/search/{task_id}")
@@ -355,7 +495,7 @@ def get_search_task_status(task_id: str) -> dict[str, Any]:
     state = _SEARCH_TASKS.get(task_id)
     if state is None:
         raise HTTPException(status_code=404, detail="Search task not found.")
-    return state
+    return {k: v for k, v in state.items() if k != "cancel_requested"}
 
 
 @app.get("/api/jobs/search/{task_id}/stream")
@@ -377,6 +517,7 @@ async def stream_search_task(task_id: str) -> StreamingResponse:
                 "message": state["message"],
                 "progress": state["progress"],
                 "stats": state["stats"],
+                "partial_results": state.get("partial_results", []) if state["status"] != "completed" else [],
                 "error": state["error"],
                 "result": state["result"] if state["status"] == "completed" else None,
             }
@@ -389,7 +530,7 @@ async def stream_search_task(task_id: str) -> StreamingResponse:
             elif now - last_heartbeat >= 3.5:
                 yield ": keepalive\n\n"
                 last_heartbeat = now
-            if state["status"] in ("completed", "failed"):
+            if state["status"] in ("completed", "failed", "cancelled"):
                 break
             await asyncio.sleep(0.35)
 

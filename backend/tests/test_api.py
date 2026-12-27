@@ -248,3 +248,98 @@ def test_company_extractor_unwraps_serialized_validated_job_dicts() -> None:
     )
     names = {c.original_name for c in extracted}
     assert names == {"Stripe", "Anthropic"}
+
+
+def test_jobs_search_streams_in_batches_of_three_preserving_order() -> None:
+    import asyncio
+    from api.server import SearchPreferencesRequest, _run_pipeline
+
+    jobs = [
+        JobPosting(
+            title=f"Engineer {i}",
+            company=f"Company{i}",
+            location="Chennai",
+            url=f"https://example.com/jobs/{i}",
+            apply_url=f"https://example.com/jobs/{i}/apply",
+            source="greenhouse",
+            description="Python SQL Docker role",
+        )
+        for i in range(7)
+    ]
+    filtered = [FilteredJob(**j.model_dump(), is_eligible=True) for j in jobs]
+    batch_sizes: list[int] = []
+    emitted_batches: list[list[str]] = []
+
+    async def fake_rank_jobs(profile, chunk, max_concurrency=2, model=None):
+        batch_sizes.append(len(chunk))
+        # Give later jobs higher scores to prove arrival order is preserved across chunks
+        return [
+            MatchResult(job=j, score=50.0 + int(j.title.split()[-1]), eligibility=AIEligibility.ELIGIBLE)
+            for j in chunk
+        ]
+
+    async def fake_validate(items, max_concurrency=6):
+        validated = [
+            ValidatedJobResult(
+                job=m.job,
+                match=m,
+                listing_status=ListingStatus.OPEN,
+                is_valid_https=True,
+                score=m.score,
+                eligibility="eligible",
+            )
+            for m in items
+        ]
+        return ValidationReport(active_results=validated, total_evaluated=len(validated), open_count=len(validated))
+
+    def on_progress(payload: dict) -> None:
+        if "partial_results" in payload:
+            emitted_batches.append([r["job"]["title"] for r in payload["partial_results"]])
+
+    with (
+        patch("api.server.scan_all_providers", new=AsyncMock(return_value=(jobs, []))),
+        patch("api.server.filter_jobs", return_value=filtered),
+        patch("api.server.balance_jobs_by_company", return_value=filtered),
+        patch("api.server.enrich_jobs_with_descriptions", new=AsyncMock(return_value=filtered)),
+        patch("api.server.rank_jobs", side_effect=fake_rank_jobs),
+        patch("api.server.validate_and_rank_results", side_effect=fake_validate),
+    ):
+        result = asyncio.run(_run_pipeline(SearchPreferencesRequest(max_eval_jobs=21), progress_cb=on_progress))
+
+    assert batch_sizes == [3, 3, 1]
+    assert len(emitted_batches) == 3
+    assert len(emitted_batches[0]) == 3
+    assert len(emitted_batches[1]) == 6
+    assert len(emitted_batches[2]) == 7
+    # Arrival order across chunks: chunk 1 items come before chunk 2, before chunk 3
+    final_titles = [r["job"]["title"] for r in result["report"]["active_results"]]
+    assert len(final_titles) == 7
+    assert final_titles[:3] == emitted_batches[0]
+    assert final_titles[3:6] == emitted_batches[1][3:6]
+
+
+def test_cancel_running_search_task() -> None:
+    import asyncio
+
+    async def slow_pipeline(req, progress_cb=None, cancel_check=None):
+        await asyncio.sleep(5)
+        return {"report": ValidationReport().model_dump(mode="json"), "stats": {}, "scan_errors": [], "model": "test"}
+
+    with patch("api.server._run_pipeline", side_effect=slow_pipeline):
+        start_resp = client.post(
+            "/api/jobs/search/start",
+            json={"roles": ["Python"], "locations": ["Chennai"]},
+        )
+        assert start_resp.status_code == 200
+        task_id = start_resp.json()["task_id"]
+
+        cancel_resp = client.post(f"/api/jobs/search/{task_id}/cancel")
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["status"] == "cancelled"
+
+        status_resp = client.get(f"/api/jobs/search/{task_id}")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["status"] == "cancelled"
+
+    missing_cancel = client.post("/api/jobs/search/does-not-exist/cancel")
+    assert missing_cancel.status_code == 404

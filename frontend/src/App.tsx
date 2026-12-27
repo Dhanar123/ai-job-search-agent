@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchSampleResumeFile,
   parseResumeFile,
@@ -11,29 +11,73 @@ import type {
   ValidatedJobResult,
 } from "./types";
 
-const STEPS = [
-  "Reading resume",
-  "Filling preferences",
-  "Searching jobs",
-  "Finding alumni",
-];
-const PAY = ["₹4–7 LPA", "₹7–12 LPA", "₹12+ LPA"] as const;
-const EXP_LEVELS = ["Entry", "Mid", "Senior", "Lead"] as const;
+type ViewState = "upload" | "reading" | "review" | "searching" | "results";
+type RequiredKey = "roles" | "cities" | "skills" | "experience";
+type AlumniStatus = "idle" | "loading" | "done" | "error" | "cancelled";
 
-type PayBand = (typeof PAY)[number] | "";
-
-interface MissingFlags {
-  roles: boolean;
-  cities: boolean;
-  skills: boolean;
-  experience: boolean;
-  salary: boolean;
+interface PrefLists {
+  roles: string[];
+  cities: string[];
+  skills: string[];
 }
 
 interface ParsedSalaryLpa {
   minLpa: number;
   maxLpa: number;
   label: string;
+}
+
+const REQUIRED: ReadonlyArray<[key: "roles" | "cities" | "skills", label: string]> = [
+  ["roles", "role"],
+  ["cities", "location"],
+  ["skills", "skill"],
+];
+const PAY = ["₹4–7 LPA", "₹7–12 LPA", "₹12+ LPA"] as const;
+const EXP_LEVELS = ["Entry", "Mid", "Senior", "Lead"] as const;
+
+type PayBand = (typeof PAY)[number] | "";
+
+const LINES: ReadonlyArray<[string, string]> = [
+  ["Knocking on company doors…", "Looking around for openings that suit you."],
+  ["Keeping the good ones…", "Setting aside roles that are not your fit."],
+  ["Matching them to your skills…", "Each dot is a job you can open below."],
+];
+
+const CODE: ReadonlyArray<[string, string, ReadonlyArray<string>, number]> = [
+  ["Python", "print([1, 2, 3][::-1])", ["[3, 2, 1]", "[1, 2, 3]", "3", "Error"], 0],
+  ["Python", "print(len(set([1, 1, 2, 3, 3])))", ["5", "3", "2", "Error"], 1],
+  ["Python", "a = [1]\nb = a\nb.append(2)\nprint(a)", ["[1]", "[2]", "[1, 2]", "Error"], 2],
+  ["Python", "print(10 // 3, 10 % 3)", ["3.33 1", "3 1", "3 3", "1 3"], 1],
+  ["Python", 'print("5" * 3)', ["15", "Error", "5 5 5", "555"], 3],
+  ["Python", "print(bool([]))", ["False", "True", "[]", "Error"], 0],
+  ["JavaScript", "console.log(typeof null)", ['"null"', '"undefined"', '"object"', '"number"'], 2],
+  ["Python", "print(list(range(2, 10, 3)))", ["[2, 5, 8]", "[2, 4, 6, 8]", "[3, 6, 9]", "[2, 5]"], 0],
+  ["Python", "print(2 ** 3 ** 2)", ["64", "512", "12", "Error"], 1],
+  ["Python", 'print("abc".upper()[1])', ["b", "A", "B", "Error"], 2],
+  ["Python", "print(sum(range(5)))", ["15", "5", "4", "10"], 3],
+  ["JavaScript", 'console.log(1 + "2")', ['"12"', "3", "NaN", "Error"], 0],
+];
+
+const BASE_DOTS: ReadonlyArray<[number, number]> = [
+  [60, 55],
+  [180, 72],
+  [190, 170],
+  [62, 176],
+  [118, 34],
+  [34, 112],
+  [212, 118],
+  [122, 208],
+  [156, 46],
+];
+
+function getDotCoords(index: number): [number, number] {
+  if (index < BASE_DOTS.length) return BASE_DOTS[index];
+  const extraIdx = index - BASE_DOTS.length + 1;
+  const angle = extraIdx * 2.399963229728653; // golden angle
+  const radius = 48 + ((extraIdx * 19) % 58);
+  const x = Math.round(123 + Math.cos(angle) * radius);
+  const y = Math.round(123 + Math.sin(angle) * radius);
+  return [x, y];
 }
 
 function cleanUnique(values: string[] | undefined | null): string[] {
@@ -49,10 +93,6 @@ function cleanUnique(values: string[] | undefined | null): string[] {
     }
   }
   return out;
-}
-
-function parseCommaEntries(raw: string): string[] {
-  return cleanUnique(raw.split(","));
 }
 
 function normalizeCompanyKey(name: string): string {
@@ -155,28 +195,6 @@ function extractSalaryLpaFromText(text: string): ParsedSalaryLpa | null {
   return null;
 }
 
-function extractExpFromText(text: string): string {
-  if (!text) return "";
-  const range = text.match(
-    /(\d+)\s*(?:-|–|to)\s*(\d+)\+?\s*(?:years?|yrs?)(?:\s+of)?\s+experience/i,
-  );
-  if (range) return `${range[1]}–${range[2]} yrs`;
-  const single = text.match(
-    /(?:at least|minimum of|\b)?\s*(\d+)\+?\s*(?:years?|yrs?)(?:\s+of)?\s+(?:relevant\s+)?experience/i,
-  );
-  if (single) return `${single[1]}+ yrs`;
-  return "";
-}
-
-function extractJobTypeFromText(text: string): string {
-  const lower = text.toLowerCase();
-  if (/\bfull[- ]time\b/.test(lower)) return "Full-time";
-  if (/\bpart[- ]time\b/.test(lower)) return "Part-time";
-  if (/\bcontract(?:or)?\b/.test(lower)) return "Contract";
-  if (/\binternship\b|\bintern\b/.test(lower)) return "Internship";
-  return "";
-}
-
 function matchesPayBand(sal: ParsedSalaryLpa, band: PayBand): boolean {
   if (!band) return true;
   if (band === "₹4–7 LPA") return sal.maxLpa >= 4 && sal.minLpa <= 7;
@@ -193,54 +211,95 @@ function getLinkedInUrl(url: string | null | undefined): string | null {
   return trimmed;
 }
 
-export default function App() {
-  const [phase, setPhase] = useState<number>(0); // 0 upload, 1-4 working, 5 done
-  const [fileName, setFileName] = useState("");
-  const [lastFile, setLastFile] = useState<File | null>(null);
+function getJobKey(item: ValidatedJobResult): string {
+  return (
+    item.job.url ||
+    item.job.apply_url ||
+    `${item.job.company}::${item.job.title}::${item.job.location}`
+  );
+}
 
+function appendUniqueJobs(
+  existing: ValidatedJobResult[],
+  incoming: ValidatedJobResult[],
+): ValidatedJobResult[] {
+  if (!incoming.length) return existing;
+  const seen = new Set(existing.map(getJobKey));
+  const additions: ValidatedJobResult[] = [];
+  for (const item of incoming) {
+    const key = getJobKey(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      additions.push(item);
+    }
+  }
+  return additions.length ? [...existing, ...additions] : existing;
+}
+
+function getMissingList(
+  p: PrefLists,
+  expLvl: string,
+  expYrs: number,
+  requireExperience: boolean,
+): Array<[RequiredKey, string]> {
+  const list: Array<[RequiredKey, string]> = [];
+  for (const [key, label] of REQUIRED) {
+    if (p[key].length === 0) list.push([key, label]);
+  }
+  if (requireExperience && !expLvl.trim() && expYrs <= 0) {
+    list.push(["experience", "experience"]);
+  }
+  return list;
+}
+
+export default function App() {
+  const [view, setView] = useState<ViewState>("upload");
+  const [lastFile, setLastFile] = useState<File | null>(null);
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
-  const [roles, setRoles] = useState<string[]>([]);
-  const [cities, setCities] = useState<string[]>([]);
-  const [skills, setSkills] = useState<string[]>([]);
+
+  const [prefs, setPrefs] = useState<PrefLists>({ roles: [], cities: [], skills: [] });
   const [expLevel, setExpLevel] = useState("");
   const [expYears, setExpYears] = useState(0);
-  const [resumeSalary, setResumeSalary] = useState("");
-  const [missing, setMissing] = useState<MissingFlags>({
-    roles: false,
-    cities: false,
-    skills: false,
-    experience: false,
-    salary: false,
-  });
-
-  const [roleDraft, setRoleDraft] = useState("");
-  const [cityDraft, setCityDraft] = useState("");
-  const [skillDraft, setSkillDraft] = useState("");
-  const [yearsDraft, setYearsDraft] = useState("");
-
+  const [requireExp, setRequireExp] = useState(false);
   const [pay, setPay] = useState<PayBand>("");
-  const [saved, setSaved] = useState<Record<string, boolean>>({});
-  const [open, setOpen] = useState<Record<string, boolean>>({});
 
-  const [rawJobs, setRawJobs] = useState<ValidatedJobResult[]>([]);
+  // Draft values used while editing preferences on results screen
+  const [editing, setEditing] = useState(false);
+  const [draftPrefs, setDraftPrefs] = useState<PrefLists>({
+    roles: [],
+    cities: [],
+    skills: [],
+  });
+  const [draftExpLevel, setDraftExpLevel] = useState("");
+  const [draftExpYears, setDraftExpYears] = useState(0);
+  const [draftPay, setDraftPay] = useState<PayBand>("");
+
+  const [jobs, setJobs] = useState<ValidatedJobResult[]>([]);
+  const [stage, setStage] = useState(0);
+  const [sorted, setSorted] = useState(false);
+  const [notify, setNotify] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [retryKind, setRetryKind] = useState<"upload" | "search" | "alumni" | null>(
+    null,
+  );
+  const [dragging, setDragging] = useState(false);
+
   const [alumniMap, setAlumniMap] = useState<Record<string, CompanyAlumniResult>>({});
+  const [alumniStatus, setAlumniStatus] = useState<AlumniStatus>("idle");
 
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [alumniError, setAlumniError] = useState<string | null>(null);
-
+  const wantsNotify = useRef(false);
   const parseAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const alumniAbortRef = useRef<AbortController | null>(null);
-  const reSearchTimerRef = useRef<number | null>(null);
   const activeRunIdRef = useRef(0);
+  const jobsRef = useRef<ValidatedJobResult[]>([]);
 
-  const abortAllRequests = () => {
+  useEffect(() => {
+    jobsRef.current = jobs;
+  }, [jobs]);
+
+  const stopRequests = () => {
     activeRunIdRef.current += 1;
-    if (reSearchTimerRef.current !== null) {
-      window.clearTimeout(reSearchTimerRef.current);
-      reSearchTimerRef.current = null;
-    }
     parseAbortRef.current?.abort();
     searchAbortRef.current?.abort();
     alumniAbortRef.current?.abort();
@@ -249,420 +308,384 @@ export default function App() {
     alumniAbortRef.current = null;
   };
 
-  useEffect(() => abortAllRequests, []);
+  useEffect(() => stopRequests, []);
+
+  const missing = useMemo(
+    () => getMissingList(prefs, expLevel, expYears, requireExp),
+    [prefs, expLevel, expYears, requireExp],
+  );
+  const draftMissing = useMemo(
+    () => getMissingList(draftPrefs, draftExpLevel, draftExpYears, true),
+    [draftPrefs, draftExpLevel, draftExpYears],
+  );
 
   const runAlumniStep = async (
     jobsToCheck: ValidatedJobResult[],
     runId: number,
   ) => {
+    if (!jobsToCheck.length) {
+      setAlumniStatus("done");
+      return;
+    }
+
     alumniAbortRef.current?.abort();
     const controller = new AbortController();
     alumniAbortRef.current = controller;
-    setAlumniError(null);
-    setPhase(4);
+    setAlumniStatus("loading");
 
     try {
-      const report = await searchVerifiedAlumni(jobsToCheck, null, controller.signal);
+      const report = await searchVerifiedAlumni(
+        jobsToCheck,
+        null,
+        controller.signal,
+      );
       if (runId !== activeRunIdRef.current) return;
       setAlumniMap(buildAlumniLookup(report.company_results));
+
       const failed = report.company_results.find((c) => c.status === "search_failed");
       if (failed && report.total_verified === 0) {
-        setAlumniError(failed.message || "Alumni verification failed.");
+        setAlumniStatus("error");
+        setNotice(failed.message || "Could not verify GCT alumni.");
+        setRetryKind("alumni");
+      } else {
+        setAlumniStatus("done");
       }
-      setPhase(5);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (runId !== activeRunIdRef.current) return;
-      setAlumniError(
-        err instanceof Error ? err.message : "Failed to find verified GCT alumni.",
+      setAlumniStatus("error");
+      setNotice(
+        err instanceof Error ? err.message : "Could not check GCT alumni.",
       );
-      setPhase(5);
+      setRetryKind("alumni");
     }
   };
 
-  const runJobSearchStep = async (
-    nextRoles: string[],
-    nextCities: string[],
-    nextSkills: string[],
-    nextExpLevel: string,
-    nextExpYears: number,
-    baseProfile: CandidateProfile | null,
-    runId: number,
+  const search = async (
+    nextPrefs: PrefLists = prefs,
+    nextExpLevel: string = expLevel,
+    nextExpYears: number = expYears,
+    nextPay: PayBand = pay,
   ) => {
     searchAbortRef.current?.abort();
     alumniAbortRef.current?.abort();
+    activeRunIdRef.current += 1;
+    const runId = activeRunIdRef.current;
+
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
-    setSearchError(null);
-    setAlumniError(null);
+    setPrefs(nextPrefs);
+    setExpLevel(nextExpLevel);
+    setExpYears(nextExpYears);
+    setPay(nextPay);
+    setView("searching");
+    setEditing(false);
+    setNotice("");
+    setRetryKind(null);
+    setJobs([]);
+    jobsRef.current = [];
+    setStage(0);
+    setSorted(false);
     setAlumniMap({});
-    setPhase(3);
+    setAlumniStatus("idle");
 
     const mappedLevel = mapExperienceLevel(nextExpLevel);
-    const updatedProfile: CandidateProfile | null = baseProfile
+    const updatedProfile: CandidateProfile | null = profile
       ? {
-          ...baseProfile,
-          skills: nextSkills,
+          ...profile,
+          skills: nextPrefs.skills,
           total_experience_years: nextExpYears,
           preferences: {
-            ...baseProfile.preferences,
-            preferred_roles: nextRoles,
-            preferred_locations: nextCities,
+            ...profile.preferences,
+            preferred_roles: nextPrefs.roles,
+            preferred_locations: nextPrefs.cities,
             experience_level: mappedLevel === "Any" ? "" : mappedLevel,
           },
         }
       : null;
 
     const onlyRemote =
-      nextCities.length === 1 && nextCities[0].trim().toLowerCase() === "remote";
+      nextPrefs.cities.length === 1 &&
+      nextPrefs.cities[0].trim().toLowerCase() === "remote";
     const isIntern = mappedLevel.toLowerCase().includes("intern");
 
     try {
       const payload = await runStreamingJobSearch(
         {
-          roles: nextRoles,
-          locations: nextCities,
+          roles: nextPrefs.roles,
+          locations: nextPrefs.cities,
           remote_only: onlyRemote,
           min_salary: 0,
           experience_level: mappedLevel,
           experience_years: nextExpYears,
           max_eval_jobs: 21,
-          excluded_keywords: isIntern ? ["unpaid"] : ["intern", "internship", "unpaid"],
+          excluded_keywords: isIntern
+            ? ["unpaid"]
+            : ["intern", "internship", "unpaid"],
           profile: updatedProfile,
         },
-        () => {},
+        (ev) => {
+          if (runId !== activeRunIdRef.current) return;
+          if (ev.step <= 1) setStage(0);
+          else if (ev.step <= 3) setStage(1);
+          else setStage(2);
+
+          if (ev.partial_results && ev.partial_results.length > 0) {
+            setJobs((prev) => {
+              const next = appendUniqueJobs(prev, ev.partial_results ?? []);
+              jobsRef.current = next;
+              return next;
+            });
+          }
+        },
         controller.signal,
       );
 
       if (runId !== activeRunIdRef.current) return;
 
-      const activeResults = payload.report.active_results ?? [];
-      setRawJobs(activeResults);
+      const finalActive = payload.report.active_results ?? [];
+      const mergedJobs = appendUniqueJobs(jobsRef.current, finalActive);
+      jobsRef.current = mergedJobs;
+      setJobs(mergedJobs);
+      setView("results");
 
-      if (activeResults.length === 0) {
-        setPhase(5);
-        return;
+      if (
+        wantsNotify.current &&
+        "Notification" in window &&
+        Notification.permission === "granted"
+      ) {
+        new Notification("Your jobs are ready");
       }
 
-      await runAlumniStep(activeResults, runId);
+      if (mergedJobs.length > 0) {
+        void runAlumniStep(mergedJobs, runId);
+      } else {
+        setAlumniStatus("done");
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (runId !== activeRunIdRef.current) return;
-      setSearchError(err instanceof Error ? err.message : "Job search failed.");
+      setNotice(err instanceof Error ? err.message : "Job search failed.");
+      setRetryKind("search");
+      setView("results");
     }
   };
 
-  const scheduleAutoSearch = (
-    nextRoles: string[],
-    nextCities: string[],
-    nextSkills: string[],
-    nextExpLevel: string,
-    nextExpYears: number,
-    nextMissing: MissingFlags,
-    baseProfile: CandidateProfile | null,
-    delayMs = 500,
-  ) => {
-    if (reSearchTimerRef.current !== null) {
-      window.clearTimeout(reSearchTimerRef.current);
-      reSearchTimerRef.current = null;
-    }
-
-    const ready =
-      nextRoles.length > 0 &&
-      nextCities.length > 0 &&
-      (!nextMissing.skills || nextSkills.length > 0) &&
-      (!nextMissing.experience || Boolean(nextExpLevel) || nextExpYears > 0);
-
-    if (!ready) {
-      searchAbortRef.current?.abort();
-      alumniAbortRef.current?.abort();
-      setRawJobs([]);
-      setAlumniMap({});
-      setSearchError(null);
-      setAlumniError(null);
-      setPhase(2);
-      return;
-    }
-
-    const runId = activeRunIdRef.current;
-    reSearchTimerRef.current = window.setTimeout(() => {
-      runJobSearchStep(
-        nextRoles,
-        nextCities,
-        nextSkills,
-        nextExpLevel,
-        nextExpYears,
-        baseProfile,
-        runId,
-      );
-    }, delayMs);
-  };
-
-  const run = async (file: File | undefined | null) => {
+  const upload = async (file: File | undefined | null) => {
     if (!file) return;
     if (!/\.pdf$/i.test(file.name)) {
-      setUploadError("Only PDF resumes (.pdf) are supported.");
+      setNotice("Only PDF resumes are supported.");
+      setRetryKind(null);
       return;
     }
 
-    abortAllRequests();
+    stopRequests();
     const runId = activeRunIdRef.current;
     const controller = new AbortController();
     parseAbortRef.current = controller;
 
-    setUploadError(null);
-    setSearchError(null);
-    setAlumniError(null);
-    setFileName(file.name);
     setLastFile(file);
+    setNotice("");
+    setRetryKind(null);
     setProfile(null);
-    setRoles([]);
-    setCities([]);
-    setSkills([]);
+    setPrefs({ roles: [], cities: [], skills: [] });
     setExpLevel("");
     setExpYears(0);
-    setResumeSalary("");
-    setMissing({ roles: false, cities: false, skills: false, experience: false, salary: false });
-    setRoleDraft("");
-    setCityDraft("");
-    setSkillDraft("");
-    setYearsDraft("");
+    setRequireExp(false);
     setPay("");
-    setSaved({});
-    setOpen({});
-    setRawJobs([]);
+    setEditing(false);
+    setJobs([]);
+    jobsRef.current = [];
+    setSorted(false);
     setAlumniMap({});
-    setPhase(1);
+    setAlumniStatus("idle");
+    setView("reading");
 
     try {
       const parsed = await parseResumeFile(file, controller.signal);
       if (runId !== activeRunIdRef.current) return;
 
       const p = parsed.profile;
-      const extRoles = cleanUnique(p.preferences?.preferred_roles);
-      const extCities = cleanUnique(p.preferences?.preferred_locations);
-      const extSkills = cleanUnique(p.skills);
+      const extPrefs: PrefLists = {
+        roles: cleanUnique(p.preferences?.preferred_roles),
+        cities: cleanUnique(p.preferences?.preferred_locations),
+        skills: cleanUnique(p.skills),
+      };
       const extExpLevel = (p.preferences?.experience_level || "").trim();
       const extExpYears =
         typeof p.total_experience_years === "number" && p.total_experience_years > 0
           ? p.total_experience_years
           : 0;
-      const extSalary = (p.preferences?.salary_expectation || "").trim();
-
-      const nextMissing: MissingFlags = {
-        roles: extRoles.length === 0,
-        cities: extCities.length === 0,
-        skills: extSkills.length === 0,
-        experience: !extExpLevel && extExpYears <= 0,
-        salary: !extSalary,
-      };
+      const needsExp = !extExpLevel && extExpYears <= 0;
 
       setProfile(p);
-      setRoles(extRoles);
-      setCities(extCities);
-      setSkills(extSkills);
+      setPrefs(extPrefs);
       setExpLevel(extExpLevel);
       setExpYears(extExpYears);
-      setResumeSalary(extSalary);
-      setMissing(nextMissing);
-      setPhase(2);
+      setRequireExp(needsExp);
 
-      const hasAllExtracted =
-        !nextMissing.roles &&
-        !nextMissing.cities &&
-        !nextMissing.skills &&
-        !nextMissing.experience;
-
-      if (hasAllExtracted) {
-        await runJobSearchStep(
-          extRoles,
-          extCities,
-          extSkills,
-          extExpLevel,
-          extExpYears,
-          p,
-          runId,
-        );
+      const missingNow = getMissingList(extPrefs, extExpLevel, extExpYears, needsExp);
+      if (missingNow.length === 0) {
+        await search(extPrefs, extExpLevel, extExpYears, "");
+      } else {
+        setView("review");
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (runId !== activeRunIdRef.current) return;
-      setUploadError(
-        err instanceof Error ? err.message : "Failed to read and parse resume.",
-      );
+      setNotice(err instanceof Error ? err.message : "Failed to read resume.");
+      setRetryKind("upload");
+      setView("upload");
     }
   };
 
   const handleSampleResume = async () => {
-    setUploadError(null);
+    setNotice("");
+    setRetryKind(null);
     try {
       const sampleFile = await fetchSampleResumeFile();
-      await run(sampleFile);
+      await upload(sampleFile);
     } catch (err) {
-      setUploadError(
+      setNotice(
         err instanceof Error ? err.message : "Could not load sample resume.",
       );
+      setRetryKind(null);
     }
+  };
+
+  const changeFirstRunPrefs = (
+    next: PrefLists,
+    nextExpLevel: string,
+    nextExpYears: number,
+  ) => {
+    const nextRequireExp =
+      requireExp || (!nextExpLevel.trim() && nextExpYears <= 0);
+    if (nextRequireExp !== requireExp) {
+      setRequireExp(nextRequireExp);
+    }
+    setPrefs(next);
+    setExpLevel(nextExpLevel);
+    setExpYears(nextExpYears);
+
+    if (view === "review" && !editing) {
+      const remaining = getMissingList(
+        next,
+        nextExpLevel,
+        nextExpYears,
+        nextRequireExp,
+      );
+      if (remaining.length === 0) {
+        void search(next, nextExpLevel, nextExpYears, pay);
+      }
+    }
+  };
+
+  const openEditing = () => {
+    setDraftPrefs({
+      roles: [...prefs.roles],
+      cities: [...prefs.cities],
+      skills: [...prefs.skills],
+    });
+    setDraftExpLevel(expLevel);
+    setDraftExpYears(expYears);
+    setDraftPay(pay);
+    setEditing(true);
+  };
+
+  const askNotify = async () => {
+    if (notify) {
+      setNotify(false);
+      wantsNotify.current = false;
+      return;
+    }
+    if (!("Notification" in window)) {
+      setNotice("This browser does not support notifications.");
+      setRetryKind(null);
+      return;
+    }
+    const answer = await Notification.requestPermission();
+    if (answer !== "granted") {
+      setNotice("Notifications are blocked in your browser.");
+      setRetryKind(null);
+      return;
+    }
+    setNotify(true);
+    wantsNotify.current = true;
+  };
+
+  const cancel = () => {
+    activeRunIdRef.current += 1;
+    searchAbortRef.current?.abort();
+    alumniAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    alumniAbortRef.current = null;
+    setAlumniStatus(jobsRef.current.length > 0 ? "cancelled" : "idle");
+    setView("results");
   };
 
   const reset = () => {
-    abortAllRequests();
-    setPhase(0);
-    setFileName("");
+    stopRequests();
+    setView("upload");
     setLastFile(null);
-    setUploadError(null);
-    setSearchError(null);
-    setAlumniError(null);
-    setRawJobs([]);
+    setProfile(null);
+    setPrefs({ roles: [], cities: [], skills: [] });
+    setExpLevel("");
+    setExpYears(0);
+    setRequireExp(false);
+    setPay("");
+    setJobs([]);
+    jobsRef.current = [];
+    setEditing(false);
+    setSorted(false);
+    setNotice("");
+    setRetryKind(null);
     setAlumniMap({});
+    setAlumniStatus("idle");
   };
 
-  const toggle = (
-    setter: React.Dispatch<React.SetStateAction<Record<string, boolean>>>,
-    key: string,
-  ) => setter((s) => ({ ...s, [key]: !s[key] }));
-
-  const addRoles = (raw: string) => {
-    const added = parseCommaEntries(raw);
-    if (!added.length) return;
-    const nextRoles = cleanUnique([...roles, ...added]);
-    const nextMissing = { ...missing, roles: false };
-    setRoles(nextRoles);
-    setMissing(nextMissing);
-    setRoleDraft("");
-    scheduleAutoSearch(nextRoles, cities, skills, expLevel, expYears, nextMissing, profile, 300);
-  };
-
-  const addCities = (raw: string) => {
-    const added = parseCommaEntries(raw);
-    if (!added.length) return;
-    const nextCities = cleanUnique([...cities, ...added]);
-    const nextMissing = { ...missing, cities: false };
-    setCities(nextCities);
-    setMissing(nextMissing);
-    setCityDraft("");
-    scheduleAutoSearch(roles, nextCities, skills, expLevel, expYears, nextMissing, profile, 300);
-  };
-
-  const addSkills = (raw: string) => {
-    const added = parseCommaEntries(raw);
-    if (!added.length) return;
-    const nextSkills = cleanUnique([...skills, ...added]);
-    const nextMissing = { ...missing, skills: false };
-    setSkills(nextSkills);
-    setMissing(nextMissing);
-    setSkillDraft("");
-    scheduleAutoSearch(roles, cities, nextSkills, expLevel, expYears, nextMissing, profile, 300);
-  };
-
-  const selectExperience = (level: string, yearsValue?: number) => {
-    const nextLevel = level === expLevel ? "" : level;
-    const nextYears = yearsValue !== undefined ? yearsValue : expYears;
-    const nextMissing = {
-      ...missing,
-      experience: !nextLevel && nextYears <= 0,
-    };
-    setExpLevel(nextLevel);
-    setExpYears(nextYears);
-    setMissing(nextMissing);
-    scheduleAutoSearch(roles, cities, skills, nextLevel, nextYears, nextMissing, profile, 300);
-  };
-
-  const commitYears = (raw: string) => {
-    const n = parseInt(raw.trim(), 10);
-    if (Number.isNaN(n) || n < 0) return;
-    const nextLevel = !expLevel && n === 0 ? "Entry" : expLevel;
-    const nextMissing = {
-      ...missing,
-      experience: false,
-    };
-    setExpLevel(nextLevel);
-    setExpYears(n);
-    setMissing(nextMissing);
-    scheduleAutoSearch(roles, cities, skills, nextLevel, n, nextMissing, profile, 300);
-  };
-
-  const removeChip = (type: "role" | "city" | "skill" | "type", value: string) => {
-    if (type === "role") {
-      const nextRoles = roles.filter((r) => r !== value);
-      const nextMissing = { ...missing, roles: nextRoles.length === 0 };
-      setRoles(nextRoles);
-      setMissing(nextMissing);
-      scheduleAutoSearch(nextRoles, cities, skills, expLevel, expYears, nextMissing, profile);
-    } else if (type === "city") {
-      const nextCities = cities.filter((c) => c !== value);
-      const nextMissing = { ...missing, cities: nextCities.length === 0 };
-      setCities(nextCities);
-      setMissing(nextMissing);
-      scheduleAutoSearch(roles, nextCities, skills, expLevel, expYears, nextMissing, profile);
-    } else if (type === "skill") {
-      const nextSkills = skills.filter((s) => s !== value);
-      const nextMissing = { ...missing, skills: false };
-      setSkills(nextSkills);
-      setMissing(nextMissing);
-      scheduleAutoSearch(roles, cities, nextSkills, expLevel, expYears, nextMissing, profile);
-    } else {
-      if (value === resumeSalary) {
-        setResumeSalary("");
-        setMissing((m) => ({ ...m, salary: true }));
-      } else {
-        const nextMissing = { ...missing, experience: false };
-        setExpLevel("");
-        setExpYears(0);
-        setMissing(nextMissing);
-        scheduleAutoSearch(roles, cities, skills, "", 0, nextMissing, profile);
-      }
+  const handleRetry = () => {
+    if (retryKind === "upload" && lastFile) {
+      void upload(lastFile);
+    } else if (retryKind === "search") {
+      void search(prefs, expLevel, expYears, pay);
+    } else if (retryKind === "alumni") {
+      setNotice("");
+      setRetryKind(null);
+      void runAlumniStep(jobsRef.current, activeRunIdRef.current);
     }
   };
 
-  const chips = useMemo(() => {
-    const list: Array<[type: "role" | "city" | "skill" | "type", value: string]> = [];
-    for (const r of roles) list.push(["role", r]);
-    for (const c of cities) list.push(["city", c]);
-    if (expLevel || expYears > 0) {
-      const label = [expLevel, expYears > 0 ? `${expYears} yrs exp` : ""].filter(Boolean).join(" · ");
-      if (label) list.push(["type", label]);
-    }
-    if (resumeSalary) list.push(["type", resumeSalary]);
-    for (const s of skills) list.push(["skill", s]);
-    return list;
-  }, [roles, cities, expLevel, expYears, resumeSalary, skills]);
-
-  const displayedJobs = useMemo(() => {
-    const filtered = rawJobs.filter((item) => {
-      const fullText = `${item.job.title} ${item.job.description}`;
-      if (pay) {
-        const sal = extractSalaryLpaFromText(fullText);
-        if (sal && !matchesPayBand(sal, pay)) return false;
-      }
+  const filteredJobs = useMemo(() => {
+    if (!pay) return jobs;
+    return jobs.filter((item) => {
+      const sal = extractSalaryLpaFromText(`${item.job.title} ${item.job.description}`);
+      if (sal && !matchesPayBand(sal, pay)) return false;
       return true;
     });
+  }, [jobs, pay]);
 
-    if (!pay) return filtered;
+  const shown = useMemo(() => {
+    if (!sorted) return filteredJobs;
+    return [...filteredJobs].sort((a, b) => b.score - a.score);
+  }, [filteredJobs, sorted]);
 
-    return [...filtered].sort((a, b) => {
-      const salA = extractSalaryLpaFromText(`${a.job.title} ${a.job.description}`);
-      const salB = extractSalaryLpaFromText(`${b.job.title} ${b.job.description}`);
-      const matchA = salA && matchesPayBand(salA, pay) ? 1 : 0;
-      const matchB = salB && matchesPayBand(salB, pay) ? 1 : 0;
-      if (matchA !== matchB) return matchB - matchA;
-      return b.score - a.score;
-    });
-  }, [rawJobs, pay]);
+  const showPrefs = view === "review" || (view === "results" && editing);
+  const activePrefs = editing ? draftPrefs : prefs;
+  const activeExpLevel = editing ? draftExpLevel : expLevel;
+  const activeExpYears = editing ? draftExpYears : expYears;
+  const activePay = editing ? draftPay : pay;
+  const activeMissing = editing ? draftMissing : missing;
 
-  const hasMissingInputs =
-    missing.roles ||
-    missing.cities ||
-    missing.skills ||
-    missing.experience ||
-    missing.salary;
+  const summaryExp = [expLevel, expYears > 0 ? `${expYears} yrs` : ""]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="page">
       <style>{css}</style>
-      <header className="header">
-        {phase > 0 && (
+      <header>
+        {view !== "upload" && (
           <button className="btn outline" onClick={reset}>
             Upload another resume
           </button>
@@ -670,7 +693,29 @@ export default function App() {
       </header>
 
       <main>
-        {phase === 0 && (
+        {notice && (
+          <div className="box row between" role="alert">
+            <span>{notice}</span>
+            <div className="row">
+              {retryKind && (
+                <button className="btn dark" onClick={handleRetry}>
+                  Retry
+                </button>
+              )}
+              <button
+                className="btn outline"
+                onClick={() => {
+                  setNotice("");
+                  setRetryKind(null);
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {view === "upload" && (
           <section className="hero">
             <h1>
               Your resume in.
@@ -682,465 +727,146 @@ export default function App() {
               who work there.
             </p>
             <div
-              className="drop"
-              onDragOver={(e) => e.preventDefault()}
+              className={`drop ${dragging ? "over" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
               onDrop={(e) => {
                 e.preventDefault();
-                run(e.dataTransfer.files[0]);
+                setDragging(false);
+                void upload(e.dataTransfer.files[0]);
               }}
             >
-              <span className="drop-icon">
-                <svg
-                  aria-hidden="true"
-                  width="32"
-                  height="32"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#4F46E5"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 16V4" />
-                  <path d="M7 9l5-5 5 5" />
-                  <path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3" />
-                </svg>
-              </span>
               <strong>Drop your resume here</strong>
-              <small>PDF</small>
-              <label className="choose">
+              <span className="muted">PDF</span>
+              <label className="btn primary">
                 Choose resume
                 <input
                   type="file"
                   accept=".pdf,application/pdf"
                   onChange={(e) => {
-                    run(e.target.files?.[0]);
+                    void upload(e.target.files?.[0]);
                     e.target.value = "";
                   }}
                 />
               </label>
-              <button className="link underline" onClick={handleSampleResume}>
+              <button className="link" onClick={handleSampleResume}>
                 Try with a sample resume
               </button>
             </div>
-            {uploadError && (
-              <div className="notice" role="alert">
-                <span>{uploadError}</span>
-                <button
-                  className="btn outline"
-                  onClick={() => setUploadError(null)}
-                >
-                  Retry
-                </button>
-              </div>
-            )}
           </section>
         )}
 
-        {phase > 0 && (
-          <div className="steps" aria-live="polite">
-            {STEPS.map((label, i) => {
-              const done = phase === 5 || i < phase - 1;
-              const now = !done && i === phase - 1;
-              return (
-                <div
-                  key={label}
-                  className={`step ${done ? "done" : now ? "now" : ""}`}
-                >
-                  {done ? "✓" : now ? "●" : "○"} {label}
-                </div>
-              );
-            })}
+        {view === "reading" && (
+          <div className="box" aria-live="polite">
+            Reading your resume…
           </div>
         )}
 
-        {phase === 1 && uploadError && (
-          <div className="notice" role="alert">
-            <span>{uploadError}</span>
-            <div className="row">
-              {lastFile && (
-                <button className="btn dark" onClick={() => run(lastFile)}>
-                  Retry
-                </button>
-              )}
-              <button className="btn outline" onClick={reset}>
-                Choose another PDF
-              </button>
-            </div>
-          </div>
-        )}
-
-        {phase >= 2 && (
-          <section className="prefs">
-            <div className="row between">
-              <h2>Your preferences</h2>
-              <span className="muted">
-                {roles.length === 0 || cities.length === 0 || missing.skills || missing.experience
-                  ? `Filled from ${fileName} · fill missing details to continue`
-                  : `Filled from ${fileName} · tap × to remove`}
-              </span>
-            </div>
-
-            {chips.length > 0 && (
-              <div className="row">
-                {chips.map(([type, v]) => (
-                  <button
-                    key={`${type}-${v}`}
-                    className={`chip ${type}`}
-                    aria-label={`Remove ${v}`}
-                    onClick={() => removeChip(type, v)}
-                  >
-                    {v} ×
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {hasMissingInputs && (
-              <>
-                {missing.roles && (
-                  <form
-                    className="row salary"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      addRoles(roleDraft);
-                    }}
-                  >
-                    <b>Not in your resume: preferred roles?</b>
-                    <input
-                      className="field-input"
-                      type="text"
-                      value={roleDraft}
-                      placeholder="e.g. Python Developer, AI Engineer"
-                      onChange={(e) => setRoleDraft(e.target.value)}
-                      onBlur={() => {
-                        if (roleDraft.trim()) addRoles(roleDraft);
-                      }}
-                    />
-                    <button
-                      className="pay"
-                      type="submit"
-                      onMouseDown={(e) => e.preventDefault()}
-                    >
-                      Add
-                    </button>
-                  </form>
-                )}
-
-                {missing.cities && (
-                  <form
-                    className="row salary"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      addCities(cityDraft);
-                    }}
-                  >
-                    <b>Not in your resume: preferred locations?</b>
-                    <input
-                      className="field-input"
-                      type="text"
-                      value={cityDraft}
-                      placeholder="e.g. Chennai, Bengaluru, Remote"
-                      onChange={(e) => setCityDraft(e.target.value)}
-                      onBlur={() => {
-                        if (cityDraft.trim()) addCities(cityDraft);
-                      }}
-                    />
-                    <button
-                      className="pay"
-                      type="submit"
-                      onMouseDown={(e) => e.preventDefault()}
-                    >
-                      Add
-                    </button>
-                  </form>
-                )}
-
-                {missing.skills && (
-                  <form
-                    className="row salary"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      addSkills(skillDraft);
-                    }}
-                  >
-                    <b>Not in your resume: key skills?</b>
-                    <input
-                      className="field-input"
-                      type="text"
-                      value={skillDraft}
-                      placeholder="e.g. Python, React, SQL"
-                      onChange={(e) => setSkillDraft(e.target.value)}
-                      onBlur={() => {
-                        if (skillDraft.trim()) addSkills(skillDraft);
-                      }}
-                    />
-                    <button
-                      className="pay"
-                      type="submit"
-                      onMouseDown={(e) => e.preventDefault()}
-                    >
-                      Add
-                    </button>
-                  </form>
-                )}
-
-                {missing.experience && (
-                  <div className="row salary">
-                    <b>Not in your resume: experience?</b>
-                    {EXP_LEVELS.map((lvl) => (
-                      <button
-                        key={lvl}
-                        type="button"
-                        className={`pay ${expLevel === lvl ? "on" : ""}`}
-                        aria-pressed={expLevel === lvl}
-                        onClick={() => selectExperience(lvl)}
-                      >
-                        {lvl}
-                      </button>
-                    ))}
-                    <input
-                      className="field-input field-years"
-                      type="number"
-                      min={0}
-                      max={40}
-                      value={yearsDraft}
-                      placeholder="Years"
-                      onChange={(e) => setYearsDraft(e.target.value)}
-                      onBlur={() => commitYears(yearsDraft)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitYears(yearsDraft);
-                        }
-                      }}
-                    />
-                  </div>
-                )}
-
-                {missing.salary && (
-                  <div className="row salary">
-                    <b>Not in your resume: expected salary?</b>
-                    {PAY.map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        className={`pay ${pay === p ? "on" : ""}`}
-                        aria-pressed={pay === p}
-                        onClick={() => setPay(pay === p ? "" : p)}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                    <span className="muted">Optional</span>
-                  </div>
-                )}
-              </>
-            )}
-          </section>
-        )}
-
-        {phase >= 3 && searchError && (
-          <div className="notice" role="alert">
-            <span>{searchError}</span>
-            <button
-              className="btn dark"
-              onClick={() =>
-                runJobSearchStep(
-                  roles,
-                  cities,
-                  skills,
-                  expLevel,
-                  expYears,
-                  profile,
-                  activeRunIdRef.current,
-                )
-              }
-            >
-              Retry
+        {view === "results" && !editing && (
+          <div className="row between">
+            <span className="muted">
+              {[...prefs.roles, ...prefs.cities, summaryExp, pay]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            <button className="btn outline" onClick={openEditing}>
+              Edit preferences
             </button>
           </div>
         )}
 
-        {phase >= 4 && (
+        {showPrefs && (
+          <Preferences
+            prefs={activePrefs}
+            expLevel={activeExpLevel}
+            expYears={activeExpYears}
+            pay={activePay}
+            focusKey={activeMissing[0]?.[0]}
+            message={
+              activeMissing.length
+                ? `Add your ${activeMissing[0][1]} to continue`
+                : "Your preferences"
+            }
+            onChange={(next, nextLvl, nextYrs) => {
+              if (editing) {
+                setDraftPrefs(next);
+                setDraftExpLevel(nextLvl);
+                setDraftExpYears(nextYrs);
+              } else {
+                changeFirstRunPrefs(next, nextLvl, nextYrs);
+              }
+            }}
+            onPayChange={(nextPay) => {
+              if (editing) {
+                setDraftPay(nextPay);
+              } else {
+                setPay(nextPay);
+              }
+            }}
+            onUpdate={
+              editing
+                ? () => void search(draftPrefs, draftExpLevel, draftExpYears, draftPay)
+                : null
+            }
+            canUpdate={activeMissing.length === 0}
+          />
+        )}
+
+        {view === "searching" && (
           <>
-            <div className="row between results-head">
+            <Radar
+              stage={stage}
+              count={shown.length}
+              notify={notify}
+              onNotify={askNotify}
+              onCancel={cancel}
+            />
+            <GrowYourTitan />
+          </>
+        )}
+
+        {(view === "searching" || view === "results") && (
+          <>
+            <div className="row between">
               <h2>
-                {displayedJobs.length}{" "}
-                {displayedJobs.length === 1 ? "job" : "jobs"} for you
+                {shown.length} {shown.length === 1 ? "job" : "jobs"}{" "}
+                {view === "searching" ? "ready so far" : "for you"}
               </h2>
-              <span className="muted">
-                {pay ? `Best match first · ${pay}` : "Best match first"}
-              </span>
-            </div>
-
-            {alumniError && (
-              <div className="notice" role="alert">
-                <span>{alumniError}</span>
-                <button
-                  className="btn outline"
-                  onClick={() => runAlumniStep(rawJobs, activeRunIdRef.current)}
-                >
-                  Retry
+              {shown.length > 1 && !sorted && (
+                <button className="link" onClick={() => setSorted(true)}>
+                  Sort by best match
                 </button>
-              </div>
-            )}
-
-            {displayedJobs.length === 0 ? (
-              <div className="notice">
+              )}
+            </div>
+            {view === "results" && shown.length === 0 && (
+              <div className="box row between">
                 <span>
-                  No jobs found matching your current preferences. Try removing a
-                  filter or adjusting your salary selection.
+                  {pay && jobs.length > 0
+                    ? `No jobs match ${pay}. Edit your preferences or clear the salary filter.`
+                    : "No jobs yet. Edit your preferences and search again."}
                 </span>
-                {pay && (
+                {pay && jobs.length > 0 && (
                   <button className="btn outline" onClick={() => setPay("")}>
                     Clear salary
                   </button>
                 )}
               </div>
-            ) : (
-              displayedJobs.map((item, idx) => {
-                const job = item.job;
-                const jobId = job.url || `${job.company}-${job.title}-${idx}`;
-                const applyHref = job.apply_url || job.url;
-                const parsedSalary = extractSalaryLpaFromText(
-                  `${job.title} ${job.description}`,
-                );
-                const parsedExp = extractExpFromText(job.description);
-                const parsedType = extractJobTypeFromText(
-                  `${job.title} ${job.description}`,
-                );
-                const metaLine = [
-                  job.company,
-                  job.location,
-                  parsedExp,
-                  parsedSalary?.label || "",
-                  parsedType,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
-                const have = item.match?.matching_skills ?? [];
-                const learn = item.match?.missing_or_unverified_skills ?? [];
-                const companyAlumni =
-                  alumniMap[normalizeCompanyKey(job.company)]?.verified_alumni ?? [];
-
-                return (
-                  <article key={jobId} className="card">
-                    <div className="card-body">
-                      <div className="card-top">
-                        <span
-                          className="tile"
-                          style={{ background: "#EEEDFF", color: "#3730A3" }}
-                        >
-                          {(job.company || "C")[0].toUpperCase()}
-                        </span>
-                        <div className="card-title">
-                          <h3>{job.title}</h3>
-                          <div className="muted">{metaLine}</div>
-                        </div>
-                        <span className="match">
-                          {Math.round(item.score)}% match
-                        </span>
-                      </div>
-                      <div className="skills">
-                        {have.map((s) => (
-                          <span key={s} className="have">
-                            ✓ {s}
-                          </span>
-                        ))}
-                        {learn.map((s) => (
-                          <span key={s} className="learn">
-                            + Learn {s}
-                          </span>
-                        ))}
-                      </div>
-                      {open[jobId] && (
-                        <p className="desc">
-                          {job.description ||
-                            "Full job description was unavailable from the portal."}
-                        </p>
-                      )}
-                      <div className="row actions">
-                        {item.is_valid_https && applyHref ? (
-                          <a
-                            className="btn dark"
-                            href={applyHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Apply now
-                          </a>
-                        ) : (
-                          <button
-                            className="btn dark"
-                            disabled
-                            title={item.url_error || "Invalid application URL"}
-                          >
-                            Apply now
-                          </button>
-                        )}
-                        <button
-                          className="btn outline"
-                          aria-pressed={!!saved[jobId]}
-                          onClick={() => toggle(setSaved, jobId)}
-                        >
-                          {saved[jobId] ? "♥ Saved" : "♡ Save"}
-                        </button>
-                        <button
-                          className="link"
-                          aria-expanded={!!open[jobId]}
-                          onClick={() => toggle(setOpen, jobId)}
-                        >
-                          {open[jobId] ? "Hide description" : "Job description"}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="alumni">
-                      <strong>
-                        {phase === 4
-                          ? `Finding GCT alumni at ${job.company}...`
-                          : companyAlumni.length
-                            ? `${companyAlumni.length} GCT alumni at ${job.company}`
-                            : `No GCT alumni found at ${job.company} yet`}
-                      </strong>
-                      {companyAlumni.map((a, aIdx) => {
-                        const linkedinUrl = getLinkedInUrl(a.profile_url);
-                        const batchText = a.education?.years
-                          ? `GCT batch of ${a.education.years}`
-                          : a.designation || "Verified GCT alumni";
-                        return (
-                          <div key={`${a.full_name}-${aIdx}`} className="person">
-                            <span className="avatar" aria-hidden="true">
-                              {a.full_name
-                                .split(/\s+/)
-                                .filter(Boolean)
-                                .slice(0, 2)
-                                .map((w) => w[0])
-                                .join("")
-                                .toUpperCase()}
-                            </span>
-                            <div className="who">
-                              <b>{a.full_name}</b>
-                              <span className="muted">{batchText}</span>
-                            </div>
-                            {linkedinUrl && (
-                              <a
-                                href={linkedinUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                aria-label={`${a.full_name} on LinkedIn`}
-                              >
-                                LinkedIn ↗
-                              </a>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </article>
-                );
-              })
             )}
+            {shown.map((item) => {
+              const companyEntry = alumniMap[normalizeCompanyKey(item.job.company)];
+              return (
+                <JobCard
+                  key={getJobKey(item)}
+                  item={item}
+                  alumniStatus={view === "searching" ? "loading" : alumniStatus}
+                  companyAlumni={companyEntry?.verified_alumni ?? []}
+                  companySearchFailed={companyEntry?.status === "search_failed"}
+                />
+              );
+            })}
           </>
         )}
       </main>
@@ -1148,78 +874,745 @@ export default function App() {
   );
 }
 
+interface PreferencesProps {
+  prefs: PrefLists;
+  expLevel: string;
+  expYears: number;
+  pay: PayBand;
+  focusKey?: RequiredKey;
+  message: string;
+  onChange: (next: PrefLists, nextExpLevel: string, nextExpYears: number) => void;
+  onPayChange: (nextPay: PayBand) => void;
+  onUpdate: (() => void) | null;
+  canUpdate: boolean;
+}
+
+function Preferences({
+  prefs,
+  expLevel,
+  expYears,
+  pay,
+  focusKey,
+  message,
+  onChange,
+  onPayChange,
+  onUpdate,
+  canUpdate,
+}: PreferencesProps) {
+  const [editingExp, setEditingExp] = useState(false);
+  const [yearsDraft, setYearsDraft] = useState(expYears > 0 ? String(expYears) : "");
+  const expInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setYearsDraft(expYears > 0 ? String(expYears) : "");
+  }, [expYears]);
+
+  useEffect(() => {
+    if (focusKey === "experience") {
+      expInputRef.current?.focus();
+    }
+  }, [focusKey]);
+
+  const hasExp = Boolean(expLevel.trim()) || expYears > 0;
+  const showExpEditor = editingExp || focusKey === "experience" || !hasExp;
+
+  const commitYears = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseInt(yearsDraft.trim(), 10);
+    if (Number.isNaN(parsed) || parsed < 0) return;
+    const nextLvl = !expLevel && parsed === 0 ? "Entry" : expLevel;
+    setEditingExp(false);
+    onChange(prefs, nextLvl, parsed);
+  };
+
+  return (
+    <section className="box col">
+      <h2>{message}</h2>
+      {REQUIRED.map(([key, label]) => (
+        <ChipRow
+          key={key}
+          label={label}
+          values={prefs[key]}
+          focus={focusKey === key}
+          onChange={(values) => onChange({ ...prefs, [key]: values }, expLevel, expYears)}
+        />
+      ))}
+
+      <div className="row">
+        {hasExp && !editingExp && (
+          <button
+            className="chip"
+            aria-label="Remove experience"
+            onClick={() => {
+              setEditingExp(true);
+              onChange(prefs, "", 0);
+            }}
+          >
+            {[expLevel, expYears > 0 ? `${expYears} yrs` : ""]
+              .filter(Boolean)
+              .join(" · ")}{" "}
+            ×
+          </button>
+        )}
+        {showExpEditor && (
+          <div className="row">
+            {EXP_LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                className={`btn ${expLevel === lvl ? "primary" : "outline"}`}
+                aria-pressed={expLevel === lvl}
+                onClick={() => {
+                  const nextLvl = expLevel === lvl ? "" : lvl;
+                  setEditingExp(false);
+                  onChange(prefs, nextLvl, expYears);
+                }}
+              >
+                {lvl}
+              </button>
+            ))}
+            <form className="row" onSubmit={commitYears}>
+              <input
+                ref={expInputRef}
+                className="field field-years"
+                type="number"
+                min={0}
+                max={40}
+                value={yearsDraft}
+                aria-label="Add experience years"
+                placeholder="Years"
+                onChange={(e) => setYearsDraft(e.target.value)}
+              />
+              <button className="btn outline" type="submit">
+                Add
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+
+      <div className="row">
+        <b>Expected salary (optional)</b>
+        {PAY.map((p) => (
+          <button
+            key={p}
+            type="button"
+            className={`btn ${pay === p ? "primary" : "outline"}`}
+            aria-pressed={pay === p}
+            onClick={() => onPayChange(pay === p ? "" : p)}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+      {onUpdate && (
+        <button
+          className="btn dark start"
+          disabled={!canUpdate}
+          onClick={onUpdate}
+        >
+          Update search
+        </button>
+      )}
+    </section>
+  );
+}
+
+interface ChipRowProps {
+  label: string;
+  values: string[];
+  focus: boolean;
+  onChange: (values: string[]) => void;
+}
+
+function ChipRow({ label, values, focus, onChange }: ChipRowProps) {
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (adding || focus) {
+      inputRef.current?.focus();
+    }
+  }, [adding, focus]);
+
+  const add = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parts = draft
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length) {
+      const next = [...values];
+      for (const value of parts) {
+        if (!next.some((v) => v.toLowerCase() === value.toLowerCase())) {
+          next.push(value);
+        }
+      }
+      onChange(next);
+    }
+    setDraft("");
+    setAdding(false);
+  };
+
+  return (
+    <div className="row">
+      {values.map((v) => (
+        <button
+          key={v}
+          className="chip"
+          aria-label={`Remove ${v}`}
+          onClick={() => onChange(values.filter((x) => x !== v))}
+        >
+          {v} ×
+        </button>
+      ))}
+      {adding || focus ? (
+        <form className="row" onSubmit={add}>
+          <input
+            ref={inputRef}
+            className="field"
+            value={draft}
+            aria-label={`Add ${label}`}
+            placeholder={`Add ${label}`}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <button className="btn outline" type="submit">
+            Add
+          </button>
+        </form>
+      ) : (
+        <button className="btn outline" onClick={() => setAdding(true)}>
+          + Add {label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface RadarProps {
+  stage: number;
+  count: number;
+  notify: boolean;
+  onNotify: () => void;
+  onCancel: () => void;
+}
+
+function Radar({ stage, count, notify, onNotify, onCancel }: RadarProps) {
+  const dots = useMemo(
+    () => Array.from({ length: count }, (_, idx) => getDotCoords(idx)),
+    [count],
+  );
+
+  return (
+    <section className="box radar-box">
+      <div
+        className="radar"
+        role="img"
+        aria-label={`Job radar showing ${count} jobs found`}
+      >
+        <div className="ring outer" />
+        <div className="ring inner" />
+        <div className="sweep" />
+        {dots.map(([x, y], idx) => (
+          <span
+            key={`${idx}-${x}-${y}`}
+            className="dot"
+            style={{ left: x, top: y }}
+          />
+        ))}
+        <span className="you">You</span>
+      </div>
+      <div className="radar-text">
+        <small>YOUR JOB RADAR</small>
+        <h1 aria-live="polite">{LINES[stage][0]}</h1>
+        <p className="muted">{LINES[stage][1]}</p>
+        <div className="row">
+          <button className="btn dark" aria-pressed={notify} onClick={onNotify}>
+            {notify ? "✓ We will notify you" : "Notify me when ready"}
+          </button>
+          <button className="btn outline" onClick={onCancel}>
+            Cancel search
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const FORMS = [
+  "Spark",
+  "Spark",
+  "Frame",
+  "Frame",
+  "Armoured",
+  "Armoured",
+  "Armoured",
+  "Winged",
+  "Winged",
+  "Winged",
+  "TITAN",
+] as const;
+
+const SPARKS: ReadonlyArray<[number, number]> = [
+  [0, -110],
+  [78, -78],
+  [110, 0],
+  [78, 78],
+  [0, 110],
+  [-78, 78],
+  [-110, 0],
+  [-78, -78],
+];
+
+function Titan({
+  score,
+  result,
+  turn,
+}: {
+  score: number;
+  result: number;
+  turn: number;
+}) {
+  const [eyes, setEyes] = useState<[number, number]>([0, 0]);
+  const sad = result < 0;
+  const part = (level: number, from: string): CSSProperties => ({
+    transformOrigin: "120px 140px",
+    transition: "all .6s cubic-bezier(.34,1.56,.64,1)",
+    opacity: score >= level ? 1 : 0,
+    transform: score >= level ? "none" : from,
+  });
+  const look = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setEyes([
+      Math.round(((e.clientX - r.left - r.width / 2) / r.width) * 10),
+      Math.round(((e.clientY - r.top - r.height / 3) / r.height) * 6),
+    ]);
+  };
+  return (
+    <div className="titan" onPointerMove={look}>
+      <div key={turn} className={sad ? "shake" : ""}>
+        <svg
+          width="260"
+          height="300"
+          viewBox="-10 -10 260 290"
+          role="img"
+          aria-label={`Code Titan robot, ${score} of 10 parts built`}
+        >
+          <ellipse cx="120" cy="262" rx={30 + score * 6} ry="8" fill="#4F46E5" opacity="0.5" />
+          <g className="float">
+            <g style={part(9, "translateY(-30px)")}>
+              <ellipse cx="120" cy="30" rx="44" ry="9" fill="none" stroke="#EEEDFF" strokeWidth="3" />
+            </g>
+            <g style={part(8, "scale(0.2)")}>
+              <path d="M92 112 L4 44 L30 112 L2 118 L42 148 L20 172 L90 150 Z" fill="#4F46E5" opacity="0.45" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+              <g transform="matrix(-1 0 0 1 240 0)">
+                <path d="M92 112 L4 44 L30 112 L2 118 L42 148 L20 172 L90 150 Z" fill="#4F46E5" opacity="0.45" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+              </g>
+            </g>
+            <g style={part(7, "scale(0.2)")}>
+              <path d="M94 116 L30 76 L52 124 L32 136 L94 146 Z" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+              <g transform="matrix(-1 0 0 1 240 0)">
+                <path d="M94 116 L30 76 L52 124 L32 136 L94 146 Z" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+              </g>
+            </g>
+            <g style={part(4, "translateY(46px)")}>
+              <path d="M100 178 L116 178 L112 220 L94 220 Z" fill="#A5B4FC" />
+              <g transform="matrix(-1 0 0 1 240 0)">
+                <path d="M100 178 L116 178 L112 220 L94 220 Z" fill="#A5B4FC" />
+              </g>
+            </g>
+            <g style={part(5, "translateY(40px)")}>
+              <path d="M92 216 L114 216 L118 252 L78 252 L82 236 Z" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+              <rect x="88" y="238" width="22" height="4" rx="2" fill="#EEEDFF" />
+              <g transform="matrix(-1 0 0 1 240 0)">
+                <path d="M92 216 L114 216 L118 252 L78 252 L82 236 Z" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+                <rect x="88" y="238" width="22" height="4" rx="2" fill="#EEEDFF" />
+              </g>
+            </g>
+            <g style={part(2, "scale(0.3)")}>
+              <path d="M84 108 L156 108 L146 164 L134 182 L106 182 L94 164 Z" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" strokeLinejoin="round" />
+              <path d="M96 164 L144 164" stroke="#A5B4FC" strokeWidth="3" />
+            </g>
+            <g className="core">
+              <circle cx="120" cy="136" r="20" fill="#4F46E5" opacity="0.35" />
+              <circle cx="120" cy="136" r="11" fill="#EEEDFF" />
+            </g>
+            <g style={part(3, "scale(1.5)")}>
+              <path d="M84 118 L62 144 L60 176" fill="none" stroke="#A5B4FC" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round" />
+              <rect x="48" y="170" width="24" height="26" rx="8" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" />
+              <g transform="matrix(-1 0 0 1 240 0)">
+                <path d="M84 118 L62 144 L60 176" fill="none" stroke="#A5B4FC" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round" />
+                <rect x="48" y="170" width="24" height="26" rx="8" fill="#4F46E5" stroke="#A5B4FC" strokeWidth="2" />
+              </g>
+            </g>
+            <g style={part(6, "translateY(-44px)")}>
+              <path d="M92 102 L64 96 L54 126 L86 132 Z" fill="#EEEDFF" />
+              <path d="M64 96 L52 76 L78 99 Z" fill="#A5B4FC" />
+              <g transform="matrix(-1 0 0 1 240 0)">
+                <path d="M92 102 L64 96 L54 126 L86 132 Z" fill="#EEEDFF" />
+                <path d="M64 96 L52 76 L78 99 Z" fill="#A5B4FC" />
+              </g>
+            </g>
+            <g style={part(1, "translateY(-54px)")}>
+              <path d="M96 58 L144 58 L152 80 L140 104 L100 104 L88 80 Z" fill="#EEEDFF" />
+              <rect x="96" y="70" width="48" height="20" rx="10" fill="#0E1124" />
+            </g>
+            <g style={{ opacity: score >= 1 ? 1 : 0 }}>
+              <g
+                style={{
+                  transform: `translate(${eyes[0]}px, ${eyes[1] + (sad ? 3 : 0)}px)`,
+                  transition: "transform .1s",
+                }}
+              >
+                <circle cx="109" cy="80" r="4" fill="#A5B4FC" />
+                <circle cx="131" cy="80" r="4" fill="#A5B4FC" />
+              </g>
+            </g>
+            <g style={part(10, "translateY(-60px)")}>
+              <path d="M98 58 L92 30 L108 46 L120 20 L132 46 L148 30 L142 58 Z" fill="#A5B4FC" stroke="#EEEDFF" strokeWidth="2" strokeLinejoin="round" />
+            </g>
+          </g>
+          <g
+            style={{ opacity: score >= 10 ? 1 : 0, transition: "opacity .6s" }}
+            fontFamily="monospace"
+            fontSize="18"
+            fontWeight="700"
+            fill="#A5B4FC"
+            textAnchor="middle"
+          >
+            <text className="float" x="22" y="66">{"{ }"}</text>
+            <text className="float" x="206" y="58">{"</>"}</text>
+            <text className="float" x="24" y="214">{"=>"}</text>
+            <text className="float" x="212" y="208">{"[ ]"}</text>
+            <text className="float" x="120" y="8">{"#"}</text>
+          </g>
+          {result > 0 &&
+            SPARKS.map(([x, y]) => (
+              <circle
+                key={`${x},${y}`}
+                className="burstA"
+                cx="120"
+                cy="136"
+                r="5"
+                fill="#EEEDFF"
+                style={{ "--x": `${x}px`, "--y": `${y}px` } as CSSProperties}
+              />
+            ))}
+        </svg>
+      </div>
+      <strong aria-live="polite">
+        {score === 10
+          ? "TITAN UNLOCKED"
+          : `${FORMS[score]} form · ${10 - score} to Titan`}
+      </strong>
+      <div className="cells">
+        {Array.from({ length: 10 }, (_, i) => (
+          <span key={i} className={i < score ? "on" : ""} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function GrowYourTitan() {
+  const [index, setIndex] = useState(0);
+  const [chosen, setChosen] = useState<number | null>(null);
+  const [score, setScore] = useState(0);
+  const [, code, options, answer] = CODE[index % CODE.length];
+  const pick = (i: number) => {
+    if (chosen !== null) return;
+    setChosen(i);
+    setScore(Math.max(0, Math.min(10, score + (i === answer ? 1 : -1))));
+  };
+  return (
+    <section className="rush">
+      <Titan
+        score={score}
+        turn={index}
+        result={chosen === null ? 0 : chosen === answer ? 1 : -1}
+      />
+      <div className="rush-main">
+        <div className="row between">
+          <small>GROW YOUR TITAN</small>
+          <b aria-live="polite">Score {score} / 10</b>
+        </div>
+        <b>Guess what the code prints.</b>
+        <span>
+          Tap an answer. Right adds 1, wrong takes 1. Reach 10 to unlock the
+          Titan.
+        </span>
+        <pre>{code}</pre>
+        <div className="options">
+          {options.map((text, i) => {
+            const right = chosen !== null && i === answer;
+            const wrong = chosen === i && i !== answer;
+            return (
+              <button
+                key={text}
+                className={right ? "right" : wrong ? "wrong" : ""}
+                onClick={() => pick(i)}
+              >
+                {right ? "✓ " : wrong ? "✗ " : ""}
+                {text}
+              </button>
+            );
+          })}
+        </div>
+        <div className="row between">
+          <b aria-live="polite">
+            {chosen === null
+              ? "Pick an answer"
+              : chosen !== answer
+                ? "Not quite. −1"
+                : "Correct! +1"}
+          </b>
+          <button
+            className="btn outline"
+            onClick={() => {
+              setIndex(index + 1);
+              setChosen(null);
+            }}
+          >
+            Next →
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+interface JobCardProps {
+  item: ValidatedJobResult;
+  alumniStatus: AlumniStatus;
+  companyAlumni: CompanyAlumniResult["verified_alumni"];
+  companySearchFailed?: boolean;
+}
+
+function JobCard({
+  item,
+  alumniStatus,
+  companyAlumni,
+  companySearchFailed = false,
+}: JobCardProps) {
+  const [panel, setPanel] = useState<"" | "alumni" | "why" | "desc">("");
+  const toggle = (name: "alumni" | "why" | "desc") =>
+    setPanel(panel === name ? "" : name);
+
+  const { job, match } = item;
+  const applyHref = job.apply_url || job.url;
+  const have = match?.matching_skills ?? [];
+  const learn = match?.missing_or_unverified_skills ?? [];
+  const whyText =
+    match?.explanation ||
+    match?.reasoning ||
+    "Match details were not provided for this role.";
+  const n = companyAlumni.length;
+
+  return (
+    <article className="box col">
+      <div className="row between">
+        <div>
+          <h3>{job.title}</h3>
+          <div className="muted">
+            {[job.company, job.location].filter(Boolean).join(" · ")}
+          </div>
+        </div>
+        <span className="match">{Math.round(item.score)}% match</span>
+      </div>
+      {(have.length > 0 || learn.length > 0) && (
+        <div className="row">
+          {have.map((s) => (
+            <span key={s} className="skill">
+              ✓ {s}
+            </span>
+          ))}
+          {learn.map((s) => (
+            <span key={s} className="skill learn">
+              + Learn {s}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="row">
+        {item.is_valid_https && applyHref ? (
+          <a
+            className="btn dark"
+            href={applyHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Apply now
+          </a>
+        ) : (
+          <button
+            className="btn dark"
+            disabled
+            title={item.url_error || "Invalid application URL"}
+          >
+            Apply now
+          </button>
+        )}
+        <button
+          className="link"
+          aria-expanded={panel === "why"}
+          onClick={() => toggle("why")}
+        >
+          Why this match?
+        </button>
+        <button
+          className="link"
+          aria-expanded={panel === "desc"}
+          onClick={() => toggle("desc")}
+        >
+          Job description
+        </button>
+      </div>
+      {panel === "why" && <p className="body-text">{whyText}</p>}
+      {panel === "desc" && (
+        <p className="body-text">
+          {job.description || "Full job description was unavailable from the portal."}
+        </p>
+      )}
+      <div className="alumni">
+        {alumniStatus === "loading" ? (
+          <span className="muted">Finding GCT alumni…</span>
+        ) : alumniStatus === "error" ? (
+          <span className="muted">Could not check GCT alumni</span>
+        ) : alumniStatus === "cancelled" ? (
+          <span className="muted">Alumni check stopped</span>
+        ) : alumniStatus === "done" && n > 0 ? (
+          <button
+            className="link"
+            aria-expanded={panel === "alumni"}
+            onClick={() => toggle("alumni")}
+          >
+            {n} GCT {n === 1 ? "alumnus" : "alumni"}{" "}
+            {panel === "alumni" ? "▴" : "▾"}
+          </button>
+        ) : alumniStatus === "done" ? (
+          <span className="muted">
+            {companySearchFailed
+              ? "Could not check GCT alumni"
+              : "No GCT alumni found"}
+          </span>
+        ) : null}
+        {panel === "alumni" &&
+          alumniStatus === "done" &&
+          companyAlumni.map((a, idx) => {
+            const linkedinUrl = getLinkedInUrl(a.profile_url);
+            const subtext = a.education?.years
+              ? `GCT batch of ${a.education.years}`
+              : a.designation || "";
+            return (
+              <div key={`${a.full_name}-${idx}`} className="row between">
+                <span>
+                  <b>{a.full_name}</b>{" "}
+                  {subtext && <span className="muted">{subtext}</span>}
+                </span>
+                {linkedinUrl && (
+                  <a
+                    href={linkedinUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`${a.full_name} on LinkedIn`}
+                  >
+                    LinkedIn ↗
+                  </a>
+                )}
+              </div>
+            );
+          })}
+      </div>
+    </article>
+  );
+}
+
 const css = `
 @import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap");
 body{margin:0}
 .page{min-height:100vh;background:#F7F7FC;color:#171B34;font-family:'Plus Jakarta Sans',system-ui,sans-serif}
-.page button{font-family:inherit;cursor:pointer}
-.page button:focus-visible,.choose:focus-within,.field-input:focus-visible{outline:3px solid #A5B4FC;outline-offset:2px}
-.header{display:flex;justify-content:flex-end;align-items:center;max-width:960px;margin:0 auto;padding:24px}
-main{max-width:960px;margin:0 auto;padding:0 24px 64px;display:flex;flex-direction:column;gap:24px}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.between{justify-content:space-between;align-items:baseline}
-.muted{font-size:14px;color:#565C78}
-.btn{min-height:44px;padding:0 20px;border-radius:999px;font-weight:600;font-size:13.5px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
-.btn.outline{border:1px solid #C9CBE6;background:#fff;color:#171B34}
-.btn.dark{border:0;background:#171B34;color:#fff;font-weight:700;padding:0 24px}
-.btn:disabled{opacity:0.5;cursor:not-allowed}
-.link{min-height:44px;padding:0 12px;border:0;background:none;color:#4338CA;font-weight:600}
-.underline{text-decoration:underline}
-
-.hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:20px;padding-top:40px}
-.hero h1{margin:0;font-size:52px;line-height:1.1;font-weight:800;letter-spacing:-0.03em;max-width:700px}
+.page button,.page input{font-family:inherit}
+.page button{cursor:pointer}
+.page button:disabled{opacity:.5;cursor:not-allowed}
+.page a{color:#4338CA;font-weight:600}
+header{padding:24px;display:flex;justify-content:flex-start;min-height:44px}
+main{max-width:960px;margin:0 auto;padding:0 24px 64px;display:flex;flex-direction:column;gap:20px}
+h1,h2,h3,p{margin:0}
+h2{font-size:20px}h3{font-size:19px}
+p{line-height:1.6}
+.body-text{overflow-wrap:anywhere}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.between{justify-content:space-between}
+.col{display:flex;flex-direction:column;gap:14px}
+.box{background:#fff;border:1px solid #E6E7F2;border-radius:24px;padding:24px}
+.muted{color:#565C78;font-size:14px}
+.btn{min-height:44px;padding:0 20px;border-radius:999px;border:1px solid transparent;font-weight:600;font-size:14px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer}
+.btn.primary{background:#4F46E5;color:#fff}
+.btn.dark,.page a.btn.dark{background:#171B34;color:#fff}
+.btn.outline{background:#fff;color:#171B34;border-color:#C9CBE6}
+.start{align-self:flex-start}
+.link{min-height:44px;padding:0 6px;border:0;background:none;color:#4338CA;font-weight:600}
+.chip{min-height:44px;padding:0 16px;border-radius:999px;border:0;background:#EEEDFF;color:#3730A3;font-weight:600}
+.field{min-height:44px;padding:0 16px;border-radius:999px;border:1px solid #C9CBE6;font-size:14px;max-width:100%;min-width:0;box-sizing:border-box}
+.field-years{width:104px}
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:20px;padding-top:24px}
+.hero h1{font-size:clamp(36px,7vw,52px);line-height:1.1;font-weight:800;letter-spacing:-.03em}
 .hero h1 span{color:#4F46E5}
-.hero p{margin:0;font-size:18px;color:#565C78;max-width:520px}
-.drop{width:100%;max-width:640px;box-sizing:border-box;margin-top:8px;padding:48px 24px;background:#fff;border:2px dashed #A5A8F0;border-radius:28px;display:flex;flex-direction:column;align-items:center;gap:14px;box-shadow:0 20px 50px rgba(79,70,229,.10)}
-.drop-icon{width:68px;height:68px;border-radius:22px;background:#EEEDFF;display:flex;align-items:center;justify-content:center}
-.drop strong{font-size:20px}
-.drop small{font-size:14px;color:#565C78}
-.choose{min-height:48px;padding:0 28px;border-radius:999px;background:#4F46E5;color:#fff;font-weight:700;display:flex;align-items:center;cursor:pointer}
-.choose input{position:absolute;opacity:0;width:1px;height:1px}
-
-.steps{display:flex;flex-wrap:wrap;gap:10px}
-.step{flex:1 1 180px;padding:14px 16px;border-radius:16px;background:#ECEDF5;color:#565C78;font-weight:700;font-size:14px}
-.step.now{background:#4F46E5;color:#fff}
-.step.done{background:#EEEDFF;color:#3730A3}
-
-.prefs{background:#fff;border:1px solid #E6E7F2;border-radius:24px;padding:24px;display:flex;flex-direction:column;gap:14px}
-.prefs h2{margin:0;font-size:18px}
-.chip{min-height:44px;padding:0 16px;border-radius:999px;border:0;font-weight:600;font-size:14px}
-.chip.role{background:#EEEDFF;color:#3730A3}
-.chip.city{background:#EEEDFF;color:#3730A3}
-.chip.type{background:#ECEDF5;color:#2E3352}
-.chip.skill{background:#EEEDFF;color:#3730A3}
-.salary{border-top:1px solid #EEEFF6;padding-top:14px}
-.salary b{font-size:14px;font-weight:600;margin-right:4px}
-.salary .muted{font-size:13px}
-.pay{min-height:44px;padding:0 16px;border-radius:999px;border:1px solid #C9CBE6;background:#fff;color:#171B34;font-weight:600;font-size:14px}
-.pay.on{background:#4F46E5;color:#fff}
-.field-input{min-height:44px;padding:0 16px;border-radius:999px;border:1px solid #C9CBE6;background:#fff;color:#171B34;font-family:inherit;font-size:14px;min-width:220px;box-sizing:border-box}
-.field-years{min-width:96px;width:96px}
-.notice{width:100%;max-width:960px;box-sizing:border-box;background:#fff;border:1px solid #E6E7F2;border-radius:24px;padding:18px 24px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;font-size:14px;color:#171B34}
-
-.results-head{margin-top:8px}
-.results-head h2{margin:0;font-size:26px;font-weight:800}
-.card{background:#fff;border:1px solid #E6E7F2;border-radius:24px;overflow:hidden;box-shadow:0 8px 24px rgba(23,27,52,.05)}
-.card-body{padding:24px;display:flex;flex-direction:column;gap:16px}
-.card-top{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
-.tile{width:52px;height:52px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800}
-.card-title{flex:1 1 240px}
-.card-title h3{margin:0;font-size:20px}
-.card-title .muted{margin-top:4px}
+.drop{width:100%;max-width:640px;box-sizing:border-box;padding:48px 24px;background:#fff;border:2px dashed #A5A8F0;border-radius:28px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.drop.over{background:#EEEDFF;border-color:#4F46E5}
+.drop input{position:absolute;opacity:0;width:1px;height:1px}
+.drop label:focus-within{outline:3px solid #A5B4FC}
+.radar-box{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:32px}
+.radar{position:relative;width:260px;height:260px;border-radius:50%;background:#F7F7FC;border:2px solid #C9CBE6;overflow:hidden;flex:none}
+.ring{position:absolute;border:1px solid #D9DAEA;border-radius:50%}
+.ring.outer{inset:43px}.ring.inner{inset:87px}
+.sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(79,70,229,.35),transparent 90deg);animation:spin 3s linear infinite}
+.dot{position:absolute;width:14px;height:14px;border-radius:50%;background:#4F46E5;box-shadow:0 0 0 6px rgba(79,70,229,.18);animation:pop .5s ease-out}
+.you{position:absolute;left:107px;top:107px;width:46px;height:46px;border-radius:50%;background:#171B34;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800}
+.radar-text{flex:1 1 280px;display:flex;flex-direction:column;gap:14px}
+.radar-text small{color:#4F46E5;font-weight:700}
+.radar-text h1{font-size:28px;line-height:1.2}
 .match{padding:8px 14px;border-radius:999px;background:#EEEDFF;color:#3730A3;font-weight:800;font-size:14px}
-.skills{display:flex;flex-wrap:wrap;gap:8px;font-size:13px;font-weight:600}
-.skills span{padding:6px 12px;border-radius:10px}
-.have{background:#EEEDFF;color:#3730A3}
-.learn{background:#fff;color:#565C78;border:1px dashed #C9CBE6}
-.desc{margin:0;font-size:14px;line-height:1.6;color:#3D4363}
-.actions{gap:10px}
-.alumni{border-top:1px solid #E6E7F2;padding:16px 24px;display:flex;flex-direction:column}
-.alumni>strong{font-size:14px;padding-bottom:6px}
-.person{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid #EEEFF6}
-.avatar{width:36px;height:36px;border-radius:50%;background:#EEEDFF;color:#3730A3;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
-.who{flex:1;display:flex;flex-direction:column}
-.who b{font-size:14px}
-.who .muted{font-size:13px}
-.person a{min-height:44px;display:flex;align-items:center;font-size:14px;font-weight:600;color:#4338CA}
+.skill{padding:6px 12px;border-radius:10px;background:#EEEDFF;color:#3730A3;font-size:13px;font-weight:600}
+.skill.learn{background:#fff;color:#565C78;border:1px dashed #C9CBE6}
+.alumni{border-top:1px solid #EEEFF6;padding-top:8px;display:flex;flex-direction:column;align-items:stretch;gap:8px}
+.alumni>.link{align-self:flex-start}
+.rush{background:#171B34;color:#fff;border-radius:24px;padding:24px;display:flex;flex-wrap:wrap;gap:24px}
+.rush-main{flex:999 1 420px;min-width:0;display:flex;flex-direction:column;gap:14px}
+.rush small{color:#C7C9FF;font-weight:700}
+.rush pre{margin:0;padding:16px;border-radius:14px;background:#0E1124;font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-x:auto;word-break:break-word}
+.options{display:flex;flex-wrap:wrap;gap:10px}
+.options button{flex:1 1 40%;min-height:52px;padding:8px 12px;border-radius:14px;border:2px solid #3D4470;background:transparent;color:#fff;font-weight:700;font-size:16px}
+.options button.right{background:#4F46E5;border-color:#A5B4FC}
+.options button.wrong{border-color:#A5B4FC}
+.titan{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+.titan svg{max-width:100%;overflow:visible}
+.titan strong{font-size:14px;color:#C7C9FF;text-align:center}
+.cells{display:flex;gap:4px;max-width:100%}
+.cells span{width:16px;height:6px;border-radius:3px;background:#3D4470}
+.cells span.on{background:#A5B4FC}
+.core{transform-origin:120px 136px;animation:beat 1.4s ease-in-out infinite}
+@keyframes beat{50%{transform:scale(1.3)}}
+.float{animation:float 3s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-8px)}}
+.burstA,.burstB{animation:fly .7s ease-out forwards}
+.burstB{animation-name:fly2}
+@keyframes fly{from{transform:translate(0,0)}to{transform:translate(var(--x),var(--y));opacity:0}}
+@keyframes fly2{from{transform:translate(0,0)}to{transform:translate(var(--x),var(--y));opacity:0}}
+.shake{animation:shake .5s}
+@keyframes shake{20%,60%{transform:translateX(-9px)}40%,80%{transform:translateX(9px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pop{from{transform:scale(0)}}
+@media (max-width:480px){
+  header,main{padding-left:16px;padding-right:16px}
+  .box,.rush{padding:18px}
+  .rush{gap:18px}
+  .radar-box{gap:20px}
+}
+@media (max-width:350px){
+  header,main{padding-left:12px;padding-right:12px}
+  .radar-box{padding:14px}
+}
+@media (prefers-reduced-motion:reduce){.sweep,.dot{animation:none}.core,.float,.shake{animation:none}.burstA,.burstB{display:none}.titan g{transition:none!important}}
 `;
