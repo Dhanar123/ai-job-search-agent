@@ -150,11 +150,12 @@ export interface SearchPreferencesRequest {
 }
 
 export interface SearchStreamEvent {
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
   step: number;
   message: string;
   progress: number;
   stats: Partial<SearchStats>;
+  partial_results?: ValidatedJobResult[];
   error: string | null;
   result: SearchResponsePayload | null;
 }
